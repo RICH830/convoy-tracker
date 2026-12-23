@@ -31,10 +31,13 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 header { display: flex; align-items: center; gap: 8px; padding: 8px 12px; padding-top: max(8px, env(safe-area-inset-top));
   background: var(--panel); border-bottom: 1px solid var(--line); z-index: 1000; flex-wrap: wrap; }
 header h1 { font-size: 17px; margin: 0 auto 0 0; white-space: nowrap; }
+.modesel { font: inherit; font-weight: 700; font-size: 16px; margin-right: auto; padding: 7px 10px; min-height: 40px;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); }
 button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
   border-radius: 10px; padding: 8px 12px; min-height: 40px; cursor: pointer; }
 @media (max-width: 560px) {
-  header h1 { display: none; }
+  #tacBar { gap: 5px; }
+  #tacBar button, #tacBar select { padding: 4px 8px; min-height: 36px; }
   header { gap: 6px; }
   header button { padding: 6px 10px; min-height: 38px; }
 }
@@ -137,23 +140,102 @@ body.placing #placeHint { display: block; }
 .compass.on { border-color: var(--accent); }
 dialog { max-height: calc(100dvh - 32px); overflow-y: auto; }
 dialog h3 { margin: 18px 0 2px; font-size: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+/* ---------- tactical mode ---------- */
+body:not(.tac) .tac-only, body.tac .convoy-only { display: none !important; }
+#tacBar { display: flex; gap: 6px; flex-wrap: wrap; width: 100%; align-items: center; }
+#tacBar select { font: inherit; padding: 6px 8px; min-height: 38px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); color: var(--text); }
+#tacBar .on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#btnSos { background: #c62828; border-color: #c62828; color: #fff; font-weight: 800; margin-left: auto; }
+#btnSos.live { animation: sosflash 1s infinite; }
+@keyframes sosflash { 50% { background: #fff; color: #c62828; } }
+#xhair { position: absolute; left: 50%; top: 50%; width: 36px; height: 36px; transform: translate(-50%, -50%);
+  z-index: 650; pointer-events: none; }
+#xhair::before, #xhair::after { content: ""; position: absolute; background: #ff1744; box-shadow: 0 0 0 1px rgba(255,255,255,.8); }
+#xhair::before { left: 17px; top: 0; width: 2px; height: 36px; }
+#xhair::after { top: 17px; left: 0; height: 2px; width: 36px; }
+#gridBar { position: absolute; left: 8px; bottom: 22px; z-index: 800; display: flex; gap: 6px; align-items: center; max-width: calc(100% - 70px); }
+#gridBar button { min-height: 36px; padding: 4px 10px; font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700;
+  font-size: 15px; background: rgba(0,0,0,.78); color: #fff; border-color: rgba(255,255,255,.3); white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; }
+#gridBar #btnGridFmt { font-family: inherit; font-size: 12px; }
+.tp { position: relative; width: 34px; height: 34px; }
+.tp .c { position: absolute; inset: 3px; border-radius: 50%; border: 2px solid #fff; display: grid; place-items: center;
+  font-weight: 800; font-size: 12px; color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.6); text-shadow: 0 0 2px #000; }
+.tp .st { position: absolute; right: -2px; top: -2px; width: 12px; height: 12px; border-radius: 50%; border: 2px solid #fff; }
+.tp.lost .c { filter: grayscale(1); opacity: .6; }
+.tp .lbl, .tm .lbl { position: absolute; top: 34px; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  background: rgba(0,0,0,.72); color: #fff; font-size: 12px; padding: 1px 6px; border-radius: 6px; }
+.tp .arrow { position: absolute; inset: 0; }
+.tp .arrow::before { content: ""; position: absolute; left: 50%; top: -6px; transform: translateX(-50%);
+  border: 6px solid transparent; border-bottom: 9px solid #fff; filter: drop-shadow(0 0 1px #000); }
+.tm { position: relative; width: 34px; height: 34px; }
+.tm .s { position: absolute; inset: 4px; display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 14px;
+  border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.6); }
+.tm .s.rect { border-radius: 3px; inset: 6px 2px; }
+.tm .s.diamond { transform: rotate(45deg); inset: 6px; }
+.tm .s.diamond b { transform: rotate(-45deg); }
+.tm .s.circle { border-radius: 50%; }
+.tm .s.square { border-radius: 2px; }
+.sos-mk .c { animation: sospulse 1s infinite; background: #c62828 !important; }
+@keyframes sospulse { 50% { box-shadow: 0 0 0 10px rgba(198,40,40,.4); } }
+.typegrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin-top: 6px; }
+.typegrid button { min-height: 58px; padding: 4px; font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.typegrid button.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.typegrid .tm { width: 28px; height: 28px; }
+.typegrid .tm .s { font-size: 11px; }
+#sosPop { position: fixed; inset: 0; z-index: 3100; display: none; flex-direction: column; justify-content: center; align-items: center;
+  gap: 16px; padding: 24px; background: #b71c1c; color: #fff; text-align: center; }
+#sosPop h2 { font-size: clamp(40px, 12vw, 96px); margin: 0; letter-spacing: 4px; }
+#sosPop .who { font-size: clamp(24px, 7vw, 48px); font-weight: 800; }
+#sosPop .where { font-size: clamp(18px, 5vw, 28px); font-family: ui-monospace, Menlo, Consolas, monospace; }
+#sosPop button { font-size: 20px; font-weight: 800; padding: 14px 28px; background: #fff; color: #b71c1c; border: none; }
+#sosBar { display: none; background: #b71c1c; color: #fff; font-weight: 800; padding: 8px 12px; text-align: center; cursor: pointer; }
+.leaflet-popup-content { margin: 10px 12px; font: 14px/1.4 system-ui, sans-serif; }
+.leaflet-popup-content .g { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; }
+.leaflet-popup-content .pb { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.leaflet-popup-content .pb button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+.rbl { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; background: rgba(0,0,0,.82); color: #fff;
+  font-size: 13px; font-weight: 700; padding: 3px 8px; border-radius: 6px; border: 1px solid #00e5ff; }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
 </head>
 <body>
 <header>
-  <h1>Convoy Tracker</h1>
+  <select id="modeSel" class="modesel" aria-label="Display mode">
+    <option value="convoy">🚗 Convoy</option>
+    <option value="tac">🎯 Tactical</option>
+  </select>
   <button id="btnConnect" class="primary">Connect unit</button>
   <button id="btnView" title="Switch between following you and showing everyone">Fit all</button>
-  <button id="btnAlert" title="Tell the convoy you need to stop">Need stop</button>
+  <button id="btnAlert" class="convoy-only" title="Tell the convoy you need to stop">Need stop</button>
   <button id="btnMsg" title="Send a message to the convoy">💬 Message</button>
-  <button id="btnWpt" title="Drop a waypoint for the convoy">📍 Pin</button>
+  <button id="btnWpt" class="convoy-only" title="Drop a waypoint for the convoy">📍 Pin</button>
   <button id="btnSettings" aria-label="Settings">⚙</button>
+  <div id="tacBar" class="tac-only">
+    <button id="btnMk" title="Drop a marker at the crosshair">＋ Marker</button>
+    <button id="btnRb" title="Measure range and bearing between two points">📏 R&amp;B</button>
+    <select id="tacStatus" aria-label="My status" title="Your status, shown to everyone">
+      <option value="ok">🟢 OK</option><option value="moving">🔵 Moving</option>
+      <option value="holding">🟡 Holding</option><option value="help">🔴 Need help</option>
+    </select>
+    <select id="layerSel" aria-label="Map type">
+      <option value="road">🗺 Road</option><option value="sat">🛰 Satellite</option><option value="topo">⛰ Topo</option>
+    </select>
+    <button id="btnSos" title="Send an emergency alert with your location">SOS</button>
+  </div>
   <div id="status"><span>Not connected</span></div>
 </header>
+<div id="sosBar"></div>
 <div id="banner"></div>
-<div id="map"><div id="placeHint">Tap the map to drop the pin</div></div>
+<div id="map"><div id="placeHint">Tap the map to drop the pin</div>
+  <div id="xhair" class="tac-only"></div>
+  <div id="gridBar" class="tac-only">
+    <button id="btnGrid" title="Grid reference at the crosshair. Tap to copy.">—</button>
+    <button id="btnGridFmt" title="Change grid format">MGRS</button>
+  </div>
+</div>
 <div id="wptBar" title="Rename, show or clear the waypoint">
   <div class="ic"></div>
   <div class="t"><b></b><div></div></div>
@@ -202,6 +284,28 @@ dialog h3 { margin: 18px 0 2px; font-size: 16px; border-top: 1px solid var(--lin
   </div>
 </dialog>
 
+<dialog id="dlgMk">
+  <h2 id="mkTitle">New marker</h2>
+  <div class="typegrid" id="mkTypes"></div>
+  <label for="mkName">Name</label>
+  <input id="mkName" maxlength="16" autocomplete="off">
+  <label for="mkNotes">Notes (optional)</label>
+  <input id="mkNotes" maxlength="60" autocomplete="off">
+  <p class="hint" id="mkWhere"></p>
+  <div class="row">
+    <button id="btnMkDel" style="margin-right:auto;color:var(--bad)">Delete</button>
+    <button id="btnMkCancel">Cancel</button>
+    <button class="primary" id="btnMkSave">Share</button>
+  </div>
+</dialog>
+
+<div id="sosPop" role="alertdialog" aria-live="assertive">
+  <h2>SOS</h2>
+  <div class="who"></div>
+  <div class="where"></div>
+  <button id="btnSosAck">Acknowledge</button>
+</div>
+
 <dialog id="dlg">
   <form method="dialog" id="cfgForm">
     <h2>Settings</h2>
@@ -224,6 +328,11 @@ dialog h3 { margin: 18px 0 2px; font-size: 16px; border-top: 1px solid var(--lin
     </div>
     <p class="hint">Saved on the unit and on this phone. With no unit, they set who you are on the internet link.
       Changing the group ID clears the list of heard cars.</p>
+    <h3>🎯 Tactical mode</h3>
+    <label for="cfgTeam">Team colour</label>
+    <select id="cfgTeam"></select>
+    <label for="cfgTRole">Role</label>
+    <select id="cfgTRole"></select>
     <h3>🌐 Internet link (optional)</h3>
     <p class="hint">Shares the convoy over mobile data as well as LoRa. Every phone needs the same relay details and convoy password.</p>
     <label class="check"><input type="checkbox" id="netOn"> Use mobile data when available</label>
@@ -285,9 +394,25 @@ let phoneBatt = 255, lastSent = 0, wakeLock = null;
 const map = L.map("map", { zoomControl: false, attributionControl: true,
   rotate: true, bearing: 0, rotateControl: false, touchRotate: false, shiftKeyRotate: false }).setView([54.5, -2.5], 6);
 const canRotate = typeof map.setBearing === "function";
-L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  maxZoom: 19, attribution: "© OpenStreetMap contributors"
-}).addTo(map);
+// Base maps: road, satellite imagery and topographic. The choice is remembered on this device.
+const LAYERS = {
+  road: L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    { maxZoom: 19, attribution: "© OpenStreetMap contributors" }),
+  sat: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    { maxZoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics" }),
+  topo: L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+    { maxZoom: 17, attribution: "© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)" }),
+};
+let layerName = "road";
+try { layerName = LAYERS[localStorage.getItem("layer")] ? localStorage.getItem("layer") : "road"; } catch (e) {}
+LAYERS[layerName].addTo(map);
+function setLayer(name) {
+  if (!LAYERS[name] || name === layerName) return;
+  map.removeLayer(LAYERS[layerName]);
+  layerName = name;
+  LAYERS[name].addTo(map);
+  try { localStorage.setItem("layer", name); } catch (e) {}
+}
 L.control.zoom({ position: "bottomright" }).addTo(map);
 const CompassControl = L.Control.extend({
   onAdd() {
@@ -493,7 +618,7 @@ function render() {
     u.shown = p;
     u.dist = myRef() ? distM(myRef(), p) : null;
 
-    placeMarker(u, p, markerHtml(u, u.name), 0);
+    placeMarker(u, p, tacMode() ? tacPersonHtml(u) : markerHtml(u, u.name), 0);
     const pts = u.trail.map(t => [t.lat, t.lon]).concat([[p.lat, p.lon]]);
     if (!u.line) u.line = L.polyline(pts, { color: u.color, weight: 4, opacity: .55 }).addTo(map);
     else u.line.setLatLngs(pts);
@@ -501,13 +626,15 @@ function render() {
   }
 
   renderHomes();
+  renderTac();
 
   // Our own position (cars only).
   if (role() !== "car" && window.meMarker) { window.meMarker.remove(); window.meMarker = null; meState.marker = null; meState.html = ""; }
   if (me && role() === "car") {
     const mine = { marker: window.meMarker, html: meState.html, color: mySlot >= 0 ? COLORS[mySlot] : "#555", text: "Me", lost: false, alert: alertOn,
                    moving: me.speed > 1.5, heading: me.heading || 0 };
-    placeMarker(mine, me, markerHtml(mine, "You"), 1000);
+    placeMarker(mine, me, tacMode() ? tacPersonHtml({ ...mine, name: "You", team: tac.team, trole: tac.trole, status: tac.status, lost: false })
+                                     : markerHtml(mine, "You"), 1000);
     window.meMarker = mine.marker;
     meState.marker = mine.marker; meState.html = mine.html;
   }
@@ -571,6 +698,7 @@ function updateView(others) {
 
 function renderList(others) {
   const list = $("list");
+  if (tacMode()) return renderTacList(others);
   if (!others.length && !homes.size) {
     list.innerHTML = `<div class="empty">${status || demo || net.state === "online" ? "No other cars heard yet." : "Connect your LoRa unit, or set up the internet link in ⚙, to see the convoy."}</div>`;
     return;
@@ -649,6 +777,8 @@ function applyRole() {
   $("btnAlert").style.display = r === "car" ? "" : "none";
   $("btnWpt").style.display = r === "car" ? "" : "none";
   if (r !== "car" && placing) setPlacing(false);
+  for (const id of ["btnMk"]) $(id).style.display = r === "viewer" ? "none" : "";
+  for (const id of ["tacStatus", "btnSos"]) $(id).style.display = r === "car" ? "" : "none";
   setFollow(follow);
 }
 
@@ -722,6 +852,8 @@ function onPhonePos(p) {
   const c = p.coords;
   const speed = c.speed ?? 0;
   const heading = (c.heading === null || isNaN(c.heading)) ? (me ? me.heading : 0) : c.heading;
+  // First fix: zoom in from the whole-country view.
+  if (!me && follow && map.getZoom() < 12) map.setView([c.latitude, c.longitude], 15);
   me = { lat: c.latitude, lon: c.longitude, speed, heading, acc: c.accuracy, t: performance.now() / 1000,
          ts: Math.min(p.timestamp || Date.now(), Date.now()) };
   if (role() === "car") sendPos(c.heading === null || isNaN(c.heading));
@@ -1065,6 +1197,7 @@ async function openSettings() {
   if (!sel.options.length) for (let i = 0; i < 8; i++) sel.add(new Option("Slot " + (i + 1), i));
   $("cfgRole").value = role();
   showRoleFields();
+  fillTacSettings();
   $("cfgName").value = ident.name;
   sel.value = Math.max(0, ident.slot);
   $("cfgNet").value = ident.net;
@@ -1103,6 +1236,7 @@ async function saveSettings() {
   const newRole = $("cfgRole").value;
   const identChanged = netId !== ident.net || slot !== ident.slot || newRole !== role();
   ident = { ...ident, name, slot, net: netId, role: newRole };
+  saveTacSettings();
   netCfg = { on: $("netOn").checked, host: $("netHost").value.trim() || DEFAULT_RELAY, user: $("netUser").value.trim(),
              pass: $("netPass").value, key: $("netKey").value };
   try { localStorage.setItem("ident", JSON.stringify(ident)); localStorage.setItem("netcfg", JSON.stringify(netCfg)); } catch (e) {}
@@ -1233,6 +1367,8 @@ async function netReceive(payload) {
     homes.set(obj.id, h);
   } else if (obj.t === "w") {
     netWaypoint(obj);
+  } else {
+    tacReceive(obj);
   }
 }
 
@@ -1242,6 +1378,9 @@ function netCar(c, from, mine, heard) {
   const nowS = performance.now() / 1000, ts = Math.min(c.ts || 0, Date.now());
   const u = getUnit(c.s);
   if (c.n && !u.nameFromUnit) u.name = String(c.n).slice(0, 12);
+  if (c.tm >= 0 && c.tm < TEAMS.length) u.team = c.tm;
+  if (ROLES[c.rl]) u.trole = c.rl;
+  if (STATUSES[c.st]) u.status = c.st;
   u.heardAt = Math.max(u.heardAt ?? -1e9, heard);
   if (u.fixEpoch && ts <= u.fixEpoch + 100) return;
   u.src = "net";
@@ -1290,7 +1429,8 @@ function netTick() {
   }
   if (me && me.ts && mine >= 0 && !demo) {
     cars.push({ s: mine, n: selfName(), la: +me.lat.toFixed(6), lo: +me.lon.toFixed(6), sp: +(me.speed || 0).toFixed(1),
-                h: Math.round(me.heading || 0), b: status?.batt ?? 255, pb: phoneBatt, a: alertOn ? 1 : 0, ts: me.ts });
+                h: Math.round(me.heading || 0), b: status?.batt ?? 255, pb: phoneBatt, a: alertOn ? 1 : 0, ts: me.ts,
+                tm: tac.team, rl: tac.trole, st: tac.status });
   }
   if (t - net.lastBridge > 3000) {
     net.lastBridge = t;
@@ -1303,6 +1443,500 @@ function netTick() {
   if (cars.length) netPublish({ t: "p", f: mine, at: t, c: cars });
   if (wpt.known && t - net.lastWpt > 30000) netPublishWaypoint();
 }
+
+// ---------------------------------------------------------------- grid references (MGRS, OS grid)
+
+const RAD = Math.PI / 180;
+
+// WGS84 lat/long to UTM, including the Norway and Svalbard zone exceptions.
+function toUTM(lat, lon) {
+  let zone = Math.floor((lon + 180) / 6) + 1;
+  if (lat >= 56 && lat < 64 && lon >= 3 && lon < 12) zone = 32;
+  if (lat >= 72 && lat < 84) {
+    if (lon >= 0 && lon < 9) zone = 31; else if (lon >= 9 && lon < 21) zone = 33;
+    else if (lon >= 21 && lon < 33) zone = 35; else if (lon >= 33 && lon < 42) zone = 37;
+  }
+  const a = 6378137, f = 1 / 298.257223563, e2 = f * (2 - f), ep2 = e2 / (1 - e2), k0 = 0.9996;
+  const phi = lat * RAD, dl = (lon - ((zone - 1) * 6 - 177)) * RAD;
+  const s = Math.sin(phi), c = Math.cos(phi), t = Math.tan(phi);
+  const N = a / Math.sqrt(1 - e2 * s * s), T = t * t, C = ep2 * c * c, A = c * dl;
+  const e4 = e2 * e2, e6 = e4 * e2;
+  const M = a * ((1 - e2 / 4 - 3 * e4 / 64 - 5 * e6 / 256) * phi - (3 * e2 / 8 + 3 * e4 / 32 + 45 * e6 / 1024) * Math.sin(2 * phi)
+          + (15 * e4 / 256 + 45 * e6 / 1024) * Math.sin(4 * phi) - (35 * e6 / 3072) * Math.sin(6 * phi));
+  const E = k0 * N * (A + (1 - T + C) * A ** 3 / 6 + (5 - 18 * T + T * T + 72 * C - 58 * ep2) * A ** 5 / 120) + 500000;
+  let Nn = k0 * (M + N * t * (A * A / 2 + (5 - T + 9 * C + 4 * C * C) * A ** 4 / 24 + (61 - 58 * T + T * T + 600 * C - 330 * ep2) * A ** 6 / 720));
+  if (lat < 0) Nn += 10000000;
+  return { zone, E, N: Nn };
+}
+
+function toMGRS(lat, lon) {
+  if (!(lat >= -80 && lat < 84)) return "outside MGRS (polar)";
+  const { zone, E, N } = toUTM(lat, lon);
+  const band = "CDEFGHJKLMNPQRSTUVWXX"[Math.floor((lat + 80) / 8)];
+  const col = ["ABCDEFGH", "JKLMNPQR", "STUVWXYZ"][(zone - 1) % 3][Math.floor(E / 100000) - 1];
+  const row = "ABCDEFGHJKLMNPQRSTUV"[(Math.floor(N / 100000) + (zone % 2 === 0 ? 5 : 0)) % 20];
+  const pad = (v) => String(Math.floor(v % 100000)).padStart(5, "0");
+  return `${zone}${band} ${col}${row} ${pad(E)} ${pad(N)}`;
+}
+
+// WGS84 lat/long to an Ordnance Survey grid reference (Helmert shift to OSGB36, then the OS projection).
+function toOSGrid(lat, lon) {
+  // WGS84 to cartesian
+  let a = 6378137, b = 6356752.314245, e2 = 1 - (b * b) / (a * a);
+  let phi = lat * RAD, lam = lon * RAD;
+  let nu = a / Math.sqrt(1 - e2 * Math.sin(phi) ** 2);
+  const x1 = nu * Math.cos(phi) * Math.cos(lam), y1 = nu * Math.cos(phi) * Math.sin(lam), z1 = (1 - e2) * nu * Math.sin(phi);
+  // Helmert transform WGS84 -> OSGB36
+  const tx = -446.448, ty = 125.157, tz = -542.060, sc = 20.4894e-6;
+  const rx = -0.1502 / 3600 * RAD, ry = -0.2470 / 3600 * RAD, rz = -0.8421 / 3600 * RAD;
+  const x2 = tx + (1 + sc) * x1 - rz * y1 + ry * z1;
+  const y2 = ty + rz * x1 + (1 + sc) * y1 - rx * z1;
+  const z2 = tz - ry * x1 + rx * y1 + (1 + sc) * z1;
+  // cartesian to lat/long on the Airy 1830 ellipsoid
+  a = 6377563.396; b = 6356256.909; e2 = 1 - (b * b) / (a * a);
+  const p = Math.hypot(x2, y2);
+  phi = Math.atan2(z2, p * (1 - e2));
+  for (let i = 0; i < 10; i++) {
+    nu = a / Math.sqrt(1 - e2 * Math.sin(phi) ** 2);
+    phi = Math.atan2(z2 + e2 * nu * Math.sin(phi), p);
+  }
+  lam = Math.atan2(y2, x2);
+  // OS National Grid transverse Mercator
+  const F0 = 0.9996012717, phi0 = 49 * RAD, lam0 = -2 * RAD, N0 = -100000, E0 = 400000, n = (a - b) / (a + b);
+  const sp = Math.sin(phi), cp = Math.cos(phi), tp = Math.tan(phi);
+  nu = a * F0 / Math.sqrt(1 - e2 * sp * sp);
+  const rho = a * F0 * (1 - e2) / Math.pow(1 - e2 * sp * sp, 1.5), eta2 = nu / rho - 1;
+  const dp = phi - phi0, ps = phi + phi0;
+  const M = b * F0 * ((1 + n + 5 / 4 * n ** 2 + 5 / 4 * n ** 3) * dp - (3 * n + 3 * n ** 2 + 21 / 8 * n ** 3) * Math.sin(dp) * Math.cos(ps)
+          + (15 / 8 * n ** 2 + 15 / 8 * n ** 3) * Math.sin(2 * dp) * Math.cos(2 * ps) - 35 / 24 * n ** 3 * Math.sin(3 * dp) * Math.cos(3 * ps));
+  const I = M + N0, II = nu / 2 * sp * cp, III = nu / 24 * sp * cp ** 3 * (5 - tp ** 2 + 9 * eta2);
+  const IIIA = nu / 720 * sp * cp ** 5 * (61 - 58 * tp ** 2 + tp ** 4);
+  const IV = nu * cp, V = nu / 6 * cp ** 3 * (nu / rho - tp ** 2);
+  const VI = nu / 120 * cp ** 5 * (5 - 18 * tp ** 2 + tp ** 4 + 14 * eta2 - 58 * tp ** 2 * eta2);
+  const dl = lam - lam0;
+  const N = I + II * dl ** 2 + III * dl ** 4 + IIIA * dl ** 6;
+  const E = E0 + IV * dl + V * dl ** 3 + VI * dl ** 5;
+  if (E < 0 || E >= 700000 || N < 0 || N >= 1300000) return "outside GB";
+  const e100k = Math.floor(E / 100000), n100k = Math.floor(N / 100000);
+  let l1 = (19 - n100k) - (19 - n100k) % 5 + Math.floor((e100k + 10) / 5);
+  let l2 = (19 - n100k) * 5 % 25 + e100k % 5;
+  if (l1 > 7) l1++;
+  if (l2 > 7) l2++;
+  const pad = (v) => String(Math.floor(v % 100000)).padStart(5, "0");
+  return String.fromCharCode(65 + l1, 65 + l2) + ` ${pad(E)} ${pad(N)}`;
+}
+
+// ---------------------------------------------------------------- tactical mode
+//
+// A second display, picked from the menu at the top: team-coloured callsigns with roles and
+// status, shared typed markers, a crosshair with a grid readout, range & bearing, map layers
+// and an SOS beacon. Everything is shared with share(), which today goes over the internet link
+// (and will also go over LoRa once the unit has the data tunnel).
+
+const TEAMS = [
+  { name: "Cyan", c: "#00acc1" }, { name: "Red", c: "#e53935" }, { name: "Blue", c: "#1e63d6" }, { name: "Green", c: "#2e7d32" },
+  { name: "Yellow", c: "#f9a825" }, { name: "Orange", c: "#ef6c00" }, { name: "Purple", c: "#8e24aa" }, { name: "White", c: "#9e9e9e" },
+];
+const ROLES = { member: { name: "Team member", l: "" }, lead: { name: "Team lead", l: "TL" }, hq: { name: "HQ", l: "HQ" },
+  medic: { name: "Medic", l: "✚" }, scout: { name: "Scout", l: "S" }, driver: { name: "Driver", l: "D" }, radio: { name: "Radio", l: "R" } };
+const STATUSES = { ok: { name: "OK", c: "#2e7d32" }, moving: { name: "Moving", c: "#1e88e5" },
+  holding: { name: "Holding", c: "#f9a825" }, help: { name: "Need help", c: "#c62828" } };
+const MKTYPES = {
+  friendly: { name: "Friendly", c: "#1e88e5", shape: "rect", sym: "F" },
+  hostile: { name: "Hostile", c: "#d32f2f", shape: "diamond", sym: "H" },
+  neutral: { name: "Neutral", c: "#2e7d32", shape: "square", sym: "N" },
+  unknown: { name: "Unknown", c: "#f9a825", shape: "circle", sym: "?" },
+  hazard: { name: "Hazard", c: "#ef6c00", shape: "diamond", sym: "!" },
+  objective: { name: "Objective", c: "#8e24aa", shape: "circle", sym: "★" },
+  rally: { name: "Rally pt", c: "#00897b", shape: "square", sym: "⚑" },
+  medical: { name: "Medical", c: "#c62828", shape: "circle", sym: "✚" },
+  vehicle: { name: "Vehicle", c: "#546e7a", shape: "rect", sym: "V" },
+  note: { name: "Note", c: "#757575", shape: "square", sym: "✎" },
+};
+const SOS_REPEAT_MS = 5000, SOS_FORGET_S = 120, MK_REFRESH_MS = 60000, MK_TOMBSTONE_MS = 30 * 60000;
+
+const tac = { team: 0, trole: "member", status: "ok" };
+try { Object.assign(tac, JSON.parse(localStorage.getItem("tac") || "{}")); } catch (e) {}
+let mode = "convoy";
+try { mode = localStorage.getItem("mode") === "tac" ? "tac" : "convoy"; } catch (e) {}
+let gridFmt = "mgrs";
+try { gridFmt = ["mgrs", "os", "ll"].includes(localStorage.getItem("gridFmt")) ? localStorage.getItem("gridFmt") : "mgrs"; } catch (e) {}
+
+function tacMode() { return mode === "tac"; }
+
+// Everything tactical goes out through here.
+function share(obj) { netPublish(obj); }
+
+function fmtGrid(lat, lon) {
+  if (gridFmt === "os") return toOSGrid(lat, lon);
+  if (gridFmt === "ll") return lat.toFixed(5) + ", " + lon.toFixed(5);
+  return toMGRS(lat, lon);
+}
+function fmtKm(m) { return m < 1000 ? Math.round(m) + " m" : (m / 1000).toFixed(m < 10000 ? 2 : 1) + " km"; }
+function fmtBrg(b) { return String(Math.round(b) % 360).padStart(3, "0") + "°"; }
+
+function setMode(m) {
+  mode = m === "tac" ? "tac" : "convoy";
+  try { localStorage.setItem("mode", mode); } catch (e) {}
+  document.body.classList.toggle("tac", tacMode());
+  $("modeSel").value = mode;
+  if (!tacMode()) { rbClear(); rb.on = false; $("btnRb").classList.remove("on"); }
+  // Markers are rebuilt in the new style.
+  for (const u of units.values()) { u.marker?.remove(); u.marker = null; u.html = ""; }
+  window.meMarker?.remove(); window.meMarker = null; meState.marker = null; meState.html = "";
+  map.invalidateSize();
+  updateGrid();
+  render();
+}
+
+// ---------- people: team colour, role letter, status dot
+
+function tacPersonHtml(u) {
+  const team = TEAMS[u.team ?? 0] || TEAMS[0], r = ROLES[u.trole] || ROLES.member, st = STATUSES[u.status];
+  const sos = sosList.some(x => x.on && x.slot === u.slot && u.slot >= 0);
+  const arrow = u.moving ? `<div class="arrow" style="transform:rotate(${Math.round(u.heading + mapBearing)}deg)"></div>` : "";
+  return `<div class="tp ${u.lost || u.stale ? "lost" : ""} ${sos ? "sos-mk" : ""}">${arrow}` +
+         `<div class="c" style="background:${team.c}">${r.l || (u.slot >= 0 ? u.slot + 1 : "")}</div>` +
+         (st ? `<div class="st" style="background:${st.c}"></div>` : "") + `<div class="lbl">${esc(u.name)}</div></div>`;
+}
+
+function renderTacList(others) {
+  const list = $("list"), ref = myRef();
+  const rows = others.slice().sort((a, b) => (a.lost - b.lost) || ((a.dist ?? 1e12) - (b.dist ?? 1e12)) || a.slot - b.slot).map(u => {
+    const team = TEAMS[u.team ?? 0] || TEAMS[0], r = ROLES[u.trole] || ROLES.member, st = STATUSES[u.status];
+    const rng = u.shown && ref ? fmtKm(distM(ref, u.shown)) + " · " + fmtBrg(bearing(ref, u.shown)) : "";
+    return `<div class="unit ${u.lost || u.stale ? "lost" : ""} ${u.status === "help" ? "alert" : ""}">
+      <div class="dot" style="background:${team.c}">${r.l || u.slot + 1}</div>
+      <div class="name">${esc(u.name)}${st ? ` <span style="color:${st.c};font-size:13px">● ${st.name}</span>` : ""}</div>
+      <div class="dist" style="font-size:15px">${u.lost && u.age > LOST_S ? "LOST" : rng}</div>
+      <div class="meta">${esc(r.name)} · ${esc(team.name)}${u.shown ? ` · <span style="font-family:ui-monospace,monospace">${esc(fmtGrid(u.shown.lat, u.shown.lon))}</span>` : ""}</div>
+      <div class="ago">${fmtAgo(u.age)}</div>
+    </div>`;
+  });
+  const mks = [...tacMarkers.values()].filter(m => !m.del);
+  list.innerHTML = rows.join("") + (mks.length ? `<div class="empty" style="padding:6px 12px">${mks.length} shared marker${mks.length > 1 ? "s" : ""} on the map</div>` : "")
+    || `<div class="empty">No one else on the map yet.</div>`;
+}
+
+// ---------- crosshair grid readout
+
+function updateGrid() {
+  if (!tacMode()) return;
+  const c = map.getCenter();
+  $("btnGrid").textContent = fmtGrid(c.lat, c.lng);
+  $("btnGridFmt").textContent = { mgrs: "MGRS", os: "OS grid", ll: "Lat/Lon" }[gridFmt];
+}
+map.on("move", updateGrid);
+$("btnGridFmt").onclick = () => {
+  gridFmt = { mgrs: "os", os: "ll", ll: "mgrs" }[gridFmt];
+  try { localStorage.setItem("gridFmt", gridFmt); } catch (e) {}
+  updateGrid();
+  render();
+};
+$("btnGrid").onclick = async () => {
+  const t = $("btnGrid").textContent;
+  try { await navigator.clipboard.writeText(t); toast("Copied " + t); } catch (e) { toast(t); }
+};
+
+// ---------- range & bearing
+
+const rb = { on: false, a: null, b: null, layers: [] };
+function rbClear() { rb.layers.forEach(l => l.remove()); rb.layers = []; rb.a = rb.b = null; }
+function rbClick(ll) {
+  if (!rb.a || rb.b) { rbClear(); rb.a = ll; rb.layers.push(L.circleMarker(ll, { radius: 6, color: "#00e5ff", weight: 3 }).addTo(map)); toast("Now tap the end point"); return; }
+  rb.b = ll;
+  rbDraw();
+}
+function rbFromMe(ll) {
+  const r = myRef();
+  if (!r) { toast("Your position isn't known yet"); return; }
+  map.closePopup();
+  rbClear();
+  rb.a = L.latLng(r.lat, r.lon);
+  rb.b = ll;
+  rbDraw();
+}
+function rbDraw() {
+  const a = { lat: rb.a.lat, lon: rb.a.lng }, b = { lat: rb.b.lat, lon: rb.b.lng };
+  const d = distM(a, b), brg = bearing(a, b);
+  rb.layers.push(L.polyline([rb.a, rb.b], { color: "#00e5ff", weight: 3, dashArray: "8 6", interactive: false }).addTo(map));
+  rb.layers.push(L.circleMarker(rb.b, { radius: 6, color: "#00e5ff", weight: 3 }).addTo(map));
+  const html = `<div class="rbl">${fmtKm(d)} (${fmtDist(d)}) · ${fmtBrg(brg)} · back ${fmtBrg(brg + 180)}</div>`;
+  rb.layers.push(L.marker([(a.lat + b.lat) / 2, (a.lon + b.lon) / 2], { interactive: false,
+    icon: L.divIcon({ className: "", html, iconSize: [0, 0] }) }).addTo(map));
+}
+$("btnRb").onclick = () => {
+  rb.on = !rb.on;
+  $("btnRb").classList.toggle("on", rb.on);
+  rbClear();
+  if (rb.on) toast("Tap the start point, then the end point");
+};
+
+// ---------- shared markers
+
+const tacMarkers = new Map();   // id -> { id, ty, n, nt, la, lo, by, v, del, lm (leaflet marker), html }
+try { for (const m of JSON.parse(localStorage.getItem("tacMarkers") || "[]")) tacMarkers.set(m.id, m); } catch (e) {}
+let mkDraft = null, mkType = "friendly", mkLastRefresh = 0;
+
+function saveMarkers() {
+  const now = Date.now();
+  for (const [id, m] of tacMarkers) if (m.del && now - m.v > MK_TOMBSTONE_MS) { m.lm?.remove(); tacMarkers.delete(id); }
+  try { localStorage.setItem("tacMarkers", JSON.stringify([...tacMarkers.values()].map(({ lm, html, ...m }) => m))); } catch (e) {}
+}
+
+function mkIconHtml(ty, label) {
+  const t = MKTYPES[ty] || MKTYPES.note;
+  return `<div class="tm"><div class="s ${t.shape}" style="background:${t.c}"><b>${t.sym}</b></div>` +
+         (label != null ? `<div class="lbl">${esc(label)}</div>` : "") + `</div>`;
+}
+
+function mkPopupHtml(m) {
+  const t = MKTYPES[m.ty] || MKTYPES.note, r = myRef();
+  const rng = r ? `${fmtKm(distM(r, { lat: m.la, lon: m.lo }))} · ${fmtBrg(bearing(r, { lat: m.la, lon: m.lo }))} from you<br>` : "";
+  const canEdit = role() !== "viewer";
+  return `<b>${esc(m.n)}</b> · ${t.name}<br><span class="g">${esc(fmtGrid(m.la, m.lo))}</span><br>${rng}` +
+         (m.nt ? esc(m.nt) + "<br>" : "") + `<span style="color:#777">by ${esc(m.by || "?")}</span>` +
+         `<div class="pb"><button data-a="rb" data-id="${m.id}">📏 R&amp;B from me</button>` +
+         (canEdit ? `<button data-a="edit" data-id="${m.id}">Edit</button>` : "") + `</div>`;
+}
+map.on("popupopen", (e) => {
+  e.popup.getElement()?.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => {
+    const m = tacMarkers.get(b.dataset.id);
+    if (!m) return;
+    if (b.dataset.a === "rb") rbFromMe(L.latLng(m.la, m.lo));
+    else { map.closePopup(); openMarker(m.id); }
+  });
+});
+
+function renderTac() {
+  // Markers only show in tactical mode.
+  for (const m of tacMarkers.values()) {
+    if (m.del || !tacMode()) { if (m.lm) { m.lm.remove(); m.lm = null; m.html = ""; } continue; }
+    const html = mkIconHtml(m.ty, m.n);
+    if (!m.lm) {
+      m.lm = L.marker([m.la, m.lo], { zIndexOffset: 300, icon: L.divIcon({ className: "", html, iconSize: [34, 34], iconAnchor: [17, 17] }) })
+        .addTo(map).bindPopup(() => mkPopupHtml(m));
+      m.html = html;
+    } else {
+      m.lm.setLatLng([m.la, m.lo]);
+      if (m.html !== html) { m.lm.setIcon(L.divIcon({ className: "", html, iconSize: [34, 34], iconAnchor: [17, 17] })); m.html = html; }
+    }
+  }
+  renderSos();
+}
+
+function openMarker(id, latlng) {
+  const m = id ? tacMarkers.get(id) : null;
+  if (role() === "viewer") return;
+  const ll = m ? { lat: m.la, lon: m.lo } : latlng ? { lat: latlng.lat, lon: latlng.lng } : { lat: map.getCenter().lat, lon: map.getCenter().lng };
+  mkDraft = { id: m ? m.id : null, lat: ll.lat, lon: ll.lon };
+  mkType = m ? m.ty : mkType;
+  $("mkTitle").textContent = m ? "Edit marker" : "New marker";
+  $("mkName").value = m ? m.n : "";
+  $("mkNotes").value = m ? m.nt || "" : "";
+  $("mkWhere").textContent = fmtGrid(ll.lat, ll.lon) + (myRef() ? " · " + fmtKm(distM(myRef(), ll)) + " · " + fmtBrg(bearing(myRef(), ll)) + " from you" : "");
+  $("btnMkDel").style.display = m ? "" : "none";
+  renderTypeGrid();
+  $("dlgMk").showModal();
+}
+
+function renderTypeGrid() {
+  $("mkTypes").innerHTML = Object.entries(MKTYPES).map(([k, t]) =>
+    `<button type="button" data-ty="${k}" class="${k === mkType ? "on" : ""}">${mkIconHtml(k)}${t.name}</button>`).join("");
+  $("mkTypes").querySelectorAll("button").forEach(b => b.onclick = () => { mkType = b.dataset.ty; renderTypeGrid(); });
+}
+
+function myCallsign() { return role() === "home" ? (ident.name || "Home") : selfName(); }
+
+function shareMarker(m) {
+  share({ t: "mk", id: m.id, ty: m.ty, n: m.n, nt: m.nt || "", la: m.la, lo: m.lo, by: m.by, v: m.v, d: m.del ? 1 : 0 });
+}
+
+$("btnMkSave").onclick = () => {
+  const name = cleanText($("mkName").value).slice(0, 16) || MKTYPES[mkType].name;
+  const id = mkDraft.id || Math.random().toString(36).slice(2, 10);
+  const old = tacMarkers.get(id);
+  const m = { ...(old || {}), id, ty: mkType, n: name, nt: cleanText($("mkNotes").value).slice(0, 60),
+              la: +mkDraft.lat.toFixed(6), lo: +mkDraft.lon.toFixed(6), by: myCallsign(), v: Date.now(), del: false };
+  tacMarkers.set(id, m);
+  saveMarkers();
+  shareMarker(m);
+  $("dlgMk").close();
+  toast("Marker shared: " + name);
+  render();
+};
+$("btnMkDel").onclick = () => {
+  const m = tacMarkers.get(mkDraft.id);
+  if (!m) return;
+  m.del = true;
+  m.v = Date.now();
+  saveMarkers();
+  shareMarker(m);
+  $("dlgMk").close();
+  render();
+};
+$("btnMkCancel").onclick = () => $("dlgMk").close();
+$("btnMk").onclick = () => openMarker(null, null);
+
+// Newest edit wins (by its timestamp), so edits and deletes settle the same way on every device.
+function receiveMarker(o) {
+  if (typeof o.id !== "string" || typeof o.la !== "number" || typeof o.lo !== "number" || !(o.v > 0)) return;
+  const old = tacMarkers.get(o.id);
+  if (old && old.v >= o.v) return;
+  const isNew = !old || old.del;
+  tacMarkers.set(o.id, { ...(old || {}), id: o.id.slice(0, 12), ty: MKTYPES[o.ty] ? o.ty : "note", n: cleanText(String(o.n || "")).slice(0, 16),
+    nt: cleanText(String(o.nt || "")).slice(0, 60), la: o.la, lo: o.lo, by: cleanText(String(o.by || "")).slice(0, 16),
+    v: Math.min(o.v, Date.now() + 60000), del: !!o.d });
+  if (isNew && !o.d && tacMode()) toast(`📍 ${o.by || "Someone"} marked ${MKTYPES[o.ty]?.name || "a point"}: ${o.n}`);
+  saveMarkers();
+}
+
+// ---------- SOS beacon
+
+const sosList = [];   // { id, slot, name, lat, lon, on, seenAt, acked }
+let sosOn = false, sosLastSent = 0;
+try { sosOn = localStorage.getItem("sosOn") === "1"; } catch (e) {}
+
+function setSos(on) {
+  sosOn = on;
+  try { localStorage.setItem("sosOn", on ? "1" : "0"); } catch (e) {}
+  $("btnSos").classList.toggle("live", on);
+  $("btnSos").textContent = on ? "CANCEL SOS" : "SOS";
+  sosLastSent = 0;
+  if (!on) for (let i = 0; i < 3; i++) setTimeout(() => sendSos(false), i * 1500);   // make sure the cancel arrives
+  render();
+}
+
+function sendSos(on) {
+  const r = me || myRef();
+  share({ t: "sos", id: homeId, s: selfSlot(), n: myCallsign(), on: on ? 1 : 0, la: r ? +r.lat.toFixed(6) : null, lo: r ? +r.lon.toFixed(6) : null });
+}
+
+function receiveSos(o) {
+  if (typeof o.id !== "string" || o.id === homeId) return;
+  let x = sosList.find(s => s.id === o.id);
+  const name = cleanText(String(o.n || "Someone")).slice(0, 16) || "Someone";
+  if (!o.on) {
+    if (x?.on) toast(`SOS from ${x.name} cancelled`);
+    if (x) x.on = false;
+    if (sosShowing === x) closeSosPop();
+    return;
+  }
+  const isNew = !x || !x.on;
+  if (!x) { x = { id: o.id }; sosList.push(x); }
+  Object.assign(x, { slot: typeof o.s === "number" ? o.s : -1, name, on: true, seenAt: performance.now() / 1000,
+                     lat: typeof o.la === "number" ? o.la : x.lat, lon: typeof o.lo === "number" ? o.lo : x.lon });
+  if (isNew) { x.acked = false; showSosPop(x); }
+}
+
+let sosShowing = null, sosSpeakTimer = null;
+function sosWhere(x) {
+  if (x.lat == null) return "Position unknown";
+  const r = myRef();
+  return fmtGrid(x.lat, x.lon) + (r ? `<br>${fmtKm(distM(r, x))} · ${fmtBrg(bearing(r, x))} from you` : "");
+}
+function showSosPop(x) {
+  sosShowing = x;
+  const pop = $("sosPop");
+  pop.querySelector(".who").textContent = x.name;
+  pop.querySelector(".where").innerHTML = sosWhere(x);
+  pop.style.display = "flex";
+  const alarm = () => {
+    if (navigator.vibrate) navigator.vibrate([600, 200, 600, 200, 600]);
+    if ("speechSynthesis" in window) {
+      speechSynthesis.cancel();
+      const say = new SpeechSynthesisUtterance(`Emergency. S O S from ${x.name}.`);
+      say.lang = "en-GB";
+      speechSynthesis.speak(say);
+    }
+  };
+  alarm();
+  clearInterval(sosSpeakTimer);
+  sosSpeakTimer = setInterval(alarm, 10000);   // keep alarming until acknowledged
+}
+function closeSosPop() {
+  if (sosShowing) sosShowing.acked = true;
+  sosShowing = null;
+  clearInterval(sosSpeakTimer);
+  window.speechSynthesis?.cancel();
+  $("sosPop").style.display = "none";
+  // Another unacknowledged SOS still waiting?
+  const next = sosList.find(s => s.on && !s.acked);
+  if (next) showSosPop(next);
+}
+$("btnSosAck").onclick = closeSosPop;
+
+const sosLayers = new Map();   // id -> { marker, html }
+function renderSos() {
+  const now = performance.now() / 1000;
+  for (const x of sosList) if (x.on && now - x.seenAt > SOS_FORGET_S) x.on = false;   // went silent
+  const live = sosList.filter(x => x.on);
+  for (const [id, o] of sosLayers) if (!live.some(x => x.id === id && x.lat != null)) { o.marker.remove(); sosLayers.delete(id); }
+  for (const x of live) {
+    if (x.lat == null) continue;
+    const o = sosLayers.get(x.id) || { marker: null, html: "" };
+    placeMarker(o, x, `<div class="tp sos-mk"><div class="c">SOS</div><div class="lbl">${esc(x.name)}</div></div>`, 2000);
+    sosLayers.set(x.id, o);
+  }
+  const bar = $("sosBar"), r = myRef();
+  bar.style.display = live.length || sosOn ? "block" : "none";
+  bar.innerHTML = [sosOn ? "🆘 Your SOS is being broadcast (tap SOS to cancel)" : null, ...live.map(x => `🆘 SOS: ${esc(x.name)}` +
+    (x.lat != null && r ? ` · ${fmtKm(distM(r, x))} ${fmtBrg(bearing(r, x))}` : ""))].filter(Boolean).join(" · ");
+  if (sosShowing) $("sosPop").querySelector(".where").innerHTML = sosWhere(sosShowing);
+}
+$("sosBar").onclick = () => {
+  const x = sosList.find(s => s.on && s.lat != null);
+  if (x) { setFollow(false); map.setView([x.lat, x.lon], Math.max(map.getZoom(), 15)); }
+};
+$("btnSos").onclick = () => {
+  if (sosOn) { if (confirm("Cancel your SOS?")) setSos(false); return; }
+  if (net.state !== "online") toast("Warning: the internet link is off, so the SOS can't be sent yet");
+  if (confirm("Send an SOS with your location to everyone?")) setSos(true);
+};
+
+// ---------- incoming tactical data, and the once-a-second jobs
+
+function tacReceive(o) {
+  if (o.t === "mk") receiveMarker(o);
+  else if (o.t === "mks" && Array.isArray(o.l)) o.l.forEach(receiveMarker);
+  else if (o.t === "sos") receiveSos(o);
+}
+
+function tacTick() {
+  const t = Date.now();
+  if (sosOn && role() === "car" && t - sosLastSent > SOS_REPEAT_MS) { sosLastSent = t; sendSos(true); }
+  // Re-share every marker now and then, so late joiners get them all.
+  if (net.state === "online" && t - mkLastRefresh > MK_REFRESH_MS) {
+    mkLastRefresh = t;
+    const l = [...tacMarkers.values()].map(m => ({ id: m.id, ty: m.ty, n: m.n, nt: m.nt || "", la: m.la, lo: m.lo, by: m.by, v: m.v, d: m.del ? 1 : 0 }));
+    for (let i = 0; i < l.length; i += 20) share({ t: "mks", l: l.slice(i, i + 20) });
+  }
+}
+
+// ---------- settings and toolbar
+
+function fillTacSettings() {
+  const ts = $("cfgTeam"), rs = $("cfgTRole");
+  if (!ts.options.length) TEAMS.forEach((t, i) => ts.add(new Option(t.name, i)));
+  if (!rs.options.length) Object.entries(ROLES).forEach(([k, r]) => rs.add(new Option(r.name, k)));
+  ts.value = tac.team;
+  rs.value = tac.trole;
+}
+function saveTacSettings() {
+  tac.team = parseInt($("cfgTeam").value) || 0;
+  tac.trole = ROLES[$("cfgTRole").value] ? $("cfgTRole").value : "member";
+  try { localStorage.setItem("tac", JSON.stringify(tac)); } catch (e) {}
+}
+$("tacStatus").value = STATUSES[tac.status] ? tac.status : "ok";
+$("tacStatus").onchange = () => {
+  tac.status = $("tacStatus").value;
+  try { localStorage.setItem("tac", JSON.stringify(tac)); } catch (e) {}
+  toast("Status: " + STATUSES[tac.status].name);
+  render();
+};
+$("layerSel").value = layerName;
+$("layerSel").onchange = () => setLayer($("layerSel").value);
+$("modeSel").onchange = () => setMode($("modeSel").value);
 
 // ---------------------------------------------------------------- demo: a simulated convoy
 
@@ -1393,9 +2027,13 @@ $("btnWpt").onclick = () => {
   if (placing) setPlacing(false);
   else { setPlacing(true); if (follow) setFollow(false); }
 };
-map.on("click", (e) => { if (placing) openWaypoint(e.latlng); });
+map.on("click", (e) => { if (rb.on) rbClick(e.latlng); else if (placing) openWaypoint(e.latlng); });
 // Long-press: a car drops a pin, a home base sets where home is.
-map.on("contextmenu", (e) => { if (role() === "car") openWaypoint(e.latlng); else if (role() === "home") setHomeHere(e.latlng); });
+map.on("contextmenu", (e) => {
+  if (tacMode() && role() !== "viewer") openMarker(null, e.latlng);   // long-press in tactical mode drops a marker
+  else if (role() === "car") openWaypoint(e.latlng);
+  else if (role() === "home") setHomeHere(e.latlng);
+});
 $("cfgRole").onchange = showRoleFields;
 $("wptBar").onclick = () => { if (wpt.active) openWaypoint(null); };
 $("btnWptShow").onclick = () => { $("dlgWpt").close(); setFollow(false); map.setView([wpt.lat, wpt.lon], Math.max(map.getZoom(), 14)); };
@@ -1428,7 +2066,10 @@ if (navigator.getBattery) navigator.getBattery().then(b => {
 });
 
 applyRole();
+setMode(mode);
+if (sosOn) setSos(true);
 startGps();
+setInterval(tacTick, 1000);
 setInterval(render, 250);
 setInterval(netTick, 1000);
 netStart();
