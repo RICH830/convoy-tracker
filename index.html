@@ -2186,7 +2186,25 @@ $("modeSel").onchange = () => setMode($("modeSel").value);
 
 const DEMO_STOPS = [[0.1218, 52.2053], [0.0990, 52.2370], [0.1560, 52.2440], [0.2000, 52.2150],
                     [0.1780, 52.1880], [0.1160, 52.1780], [0.1218, 52.2053]];
-const DEMO_RANGE_M = 1200;   // simulated LoRa range between cars (short, so the demo shows relaying and drop-outs)
+const DEMO_RANGE_M = 1200;
+// A built-in copy of a real 28 km loop (Cambridge, Madingley Road, M11, Trumpington), from OSRM, for when the
+// route planner can't be reached: points as an encoded polyline, typical speed per stretch (m/s) as one character each.
+const DEMO_FALLBACK = {"poly": "w`r}HwtXmBbDdDjNwDhDr@j@r@jAlBrJVfCTlL`BW^dPAtBQzCgC~\\U~@J\\Gf@]?}CgE_@Q]?kDfBcQrF}HpBaKt@yCjAoFmAyCQi@a@eAsA}AlGUnBaAzMeAfKOpSeB|PEjKYfEq@zE}F?_@xB@r@O?IOVc@^yB|F?m@fHYzMSnB_BbLMnBW|K@rF@lJGzBkCjT`BlAfEfBnJnBdtArQrHt@bS^tMo@vK{AbFgAxLkDrHsCtJiEbHwDrJcG|OaMrNkNfLcNlLkPfMqS`IeOjHqOb@_B~DoKrDuLDS@IJy@Ai@Ba@ZkAb@e@`@IT@h@^nB|DFd@@x@IdA]v@YT_BVGBOHiBdCyBpDoHpNk@l@iKzSwLzS}MfS}NpQoFxFyHjH_PbMqJbG}GtD}JjEeCvAmF|BgAt@mBhBeAzAkC~FGtAAJEPMNGBUEO[m@_BiRgYk@c@aB@c@Y[}@Gq@@c@DYRq@RWj@Ol@V\\p@n@bENh@~BjDjAlAd@^nAx@xAh@zBXzACtIoAhEsA`NmFjNgHrJcGdGoEtNcMtGyG|G_IhCcDlLkPfMqS`IeOjHqOb@_B~DoKfDoKPy@@IJy@McCO{@Oa@u@iA_AaAeBqAsEiByFkAqC}@}DiCwBaCsAiBm@qAw@kAqA}AmE}DaHyEO@{@_@}Bu@uF@ReN`DV`@}MWs@oJaAWPGTg@bNjGn@SdNmMIsGi@eBq@wO{M}L}I}GaH_EqC_I_EqG{AqAk@aK{FwB_BeDkD}A}@^mEkBq_@o@kSOg@mKdIyAhBq@pA_O~LU}@mD{MOX", "spd": "77:;;:::;::;::::::;:::::;:;;;:::9;:;;;44444444;9;>>=<>>>>IIIIIIIIIIIIIIHIIIIIJIHHDJGDEDDEEEFCEEEEKHHIIJIHIIIIIIIIIIHIIH?FA@F?AABAAAB@@CBAAA@@AABHIHHJHIIIIIIHIIIIIIJIIHDJGH>>>>>>>>>>=<>>>@=:::;:;;:;;::9:;;;;;;;::::;:8:;:;::;777"};
+
+function decodePolyline(str) {
+  const pts = [];
+  let i = 0, lat = 0, lon = 0;
+  while (i < str.length) {
+    for (const which of [0, 1]) {
+      let shift = 0, result = 0, b;
+      do { b = str.charCodeAt(i++) - 63; result |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+      const d = result & 1 ? ~(result >> 1) : result >> 1;
+      if (which === 0) lat += d; else lon += d;
+    }
+    pts.push({ lat: lat / 1e5, lon: lon / 1e5 });
+  }
+  return pts;
+}   // simulated LoRa range between cars (short, so the demo shows relaying and drop-outs)
 
 async function demoRoute() {
   try {
@@ -2201,13 +2219,9 @@ async function demoRoute() {
     if (coords.length < 10 || speeds.length !== coords.length - 1) throw new Error("bad route");
     return buildRoute(coords.map(([lon, lat]) => ({ lat, lon })), speeds);
   } catch (e) {
-    // Offline or the route planner is busy: a circle with town and fast stretches.
-    const c = { lat: 52.205, lon: 0.119 }, R = 2200, pts = [], sp = [];
-    for (let i = 0; i <= 180; i++) {
-      const a = i / 180 * 2 * Math.PI;
-      pts.push({ lat: c.lat + R * Math.cos(a) / 111320, lon: c.lon + R * Math.sin(a) / (111320 * Math.cos(c.lat * Math.PI / 180)) });
-      if (i) sp.push(Math.floor(i / 45) % 2 ? 26 : 12);
-    }
+    // Offline or the route planner is busy: the built-in loop.
+    const pts = decodePolyline(DEMO_FALLBACK.poly);
+    const sp = [...DEMO_FALLBACK.spd].map(ch => ch.charCodeAt(0) - 48).slice(0, pts.length - 1);
     return buildRoute(pts, sp);
   }
 }
@@ -2217,7 +2231,25 @@ function buildRoute(pts, speeds) {
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1], pts[i]));
   // Smooth the typical speeds a little so cars don't lurch between short stretches.
   const sm = speeds.map((v, i) => { let a = 0, n = 0; for (let k = Math.max(0, i - 2); k <= Math.min(speeds.length - 1, i + 2); k++) { a += speeds[k]; n++; } return Math.max(5, a / n); });
-  return { pts, cum, speeds: sm, len: cum[cum.length - 1] };
+  // Bends: a safe speed at each sharp corner (about 3 m/s² sideways), so cars brake before them.
+  const bends = [];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const t = Math.abs(((bearing(pts[i], pts[i + 1]) - bearing(pts[i - 1], pts[i])) % 360 + 540) % 360 - 180) * Math.PI / 180;
+    if (t < 0.35) continue;
+    const r = Math.min(cum[i] - cum[i - 1], cum[i + 1] - cum[i], 60) / 2 / Math.tan(t / 2);
+    bends.push({ s: cum[i], v: Math.max(4, Math.min(25, Math.sqrt(3 * r))) });
+  }
+  // Traffic lights at real junctions on slower roads, at least 800 m apart. Everyone obeys the same lights,
+  // so part of the convoy gets through on green and the rest waits.
+  const lights = [];
+  for (const b of bends) {
+    const i = cum.findIndex(c => c >= b.s);
+    if ((sm[i] ?? 99) > 14 || b.v > 12) continue;
+    if (lights.length && b.s - lights[lights.length - 1].s < 800) continue;
+    const period = 50 + Math.random() * 25;
+    lights.push({ s: b.s - 10, period, red: 18 + Math.random() * 14, phase: Math.random() * period });
+  }
+  return { pts, cum, speeds: sm, len: cum[cum.length - 1], bends, lights };
 }
 
 function routeAt(rt, s) {
@@ -2252,9 +2284,18 @@ async function startDemo() {
     for (let i = 0; i < cars.length; i++) {
       const c = cars[i], here = routeAt(rt, c.s);
       let target = here.limit * c.pace;
+      // Look up the road: brake in good time for bends, and stop at red lights we can stop for.
+      const ahead = (x) => ((x - c.s) % rt.len + rt.len) % rt.len;
+      for (const b of rt.bends) { const d = ahead(b.s); if (d < 180) target = Math.min(target, Math.sqrt(b.v * b.v + 2 * 2 * Math.max(0, d - 5))); }
+      for (const L of rt.lights) {
+        const d = ahead(L.s);
+        if (d > 150) continue;
+        const red = ((simT + L.phase) % L.period) < L.red;
+        if (red && d > c.v * c.v / (2 * 4) - 2) target = Math.min(target, d < 4 ? 0 : Math.sqrt(2 * 2.2 * Math.max(0, d - 4)));
+      }
       // Junctions and lights in town, slow traffic on faster roads.
       if (c.s >= c.nextEvent) {
-        if (here.limit < 15 && Math.random() < 0.45) c.stopUntil = simT + 6 + Math.random() * 30;
+        if (here.limit < 15 && Math.random() < 0.15) c.stopUntil = simT + 5 + Math.random() * 15;   // a junction or a car turning
         else if (Math.random() < 0.12) c.slowUntil = simT + 15 + Math.random() * 45;
         c.nextEvent = c.s + (here.limit < 15 ? 250 + Math.random() * 500 : 900 + Math.random() * 1800);
       }
@@ -2319,6 +2360,7 @@ async function startDemo() {
   const startAt = routeAt(rt, cars[1].s);
   map.setView([startAt.lat, startAt.lon], 15);
   window.demoCars = cars;   // handy when checking the simulation
+  window.demoRt = rt;
   toast("Demo: 5 cars on a loop around Cambridge");
   // Now and then someone needs to stop, or sends a message.
   demoTimers.push(setInterval(() => { const c = cars[1 + Math.floor(Math.random() * 4)]; if (c.slot) c.alertUntil = simT + 20; }, 75000));
