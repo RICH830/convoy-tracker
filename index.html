@@ -218,11 +218,11 @@ dialog h3 { margin: 18px 0 2px; font-size: 16px; border-top: 1px solid var(--lin
     <h3>🌐 Internet link (optional)</h3>
     <p class="hint">Shares the convoy over mobile data as well as LoRa. Every phone needs the same relay details and convoy password.</p>
     <label class="check"><input type="checkbox" id="netOn"> Use mobile data when available</label>
-    <label for="netHost">Relay address (from HiveMQ)</label>
-    <input id="netHost" placeholder="abc123xyz.s1.eu.hivemq.cloud" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <label for="netUser">Relay username</label>
+    <label for="netHost">Relay address</label>
+    <input id="netHost" placeholder="broker.hivemq.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="netUser">Relay username (leave empty for broker.hivemq.com)</label>
     <input id="netUser" autocomplete="off" autocapitalize="off" spellcheck="false">
-    <label for="netPass">Relay password</label>
+    <label for="netPass">Relay password (leave empty for broker.hivemq.com)</label>
     <input id="netPass" type="password" autocomplete="off">
     <label for="netKey">Convoy password (scrambles your data so only the convoy can read it)</label>
     <input id="netKey" type="password" autocomplete="off">
@@ -956,7 +956,7 @@ async function openSettings() {
   $("cfgNet").value = ident.net;
   $("cfgPwr").value = 20;
   $("netOn").checked = !!netCfg.on;
-  $("netHost").value = netCfg.host || "";
+  $("netHost").value = netCfg.host || DEFAULT_RELAY;
   $("netUser").value = netCfg.user || "";
   $("netPass").value = netCfg.pass || "";
   $("netKey").value = netCfg.key || "";
@@ -980,7 +980,7 @@ async function saveSettings() {
   const slot = parseInt($("cfgSlot").value) || 0;
   const identChanged = netId !== ident.net || slot !== ident.slot;
   ident = { name, slot, net: netId };
-  netCfg = { on: $("netOn").checked, host: $("netHost").value.trim(), user: $("netUser").value.trim(),
+  netCfg = { on: $("netOn").checked, host: $("netHost").value.trim() || DEFAULT_RELAY, user: $("netUser").value.trim(),
              pass: $("netPass").value, key: $("netKey").value };
   try { localStorage.setItem("ident", JSON.stringify(ident)); localStorage.setItem("netcfg", JSON.stringify(netCfg)); } catch (e) {}
   let unitSaved = false;
@@ -1015,7 +1015,8 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 // AES-GCM encrypted JSON. Once a second it sends its own position plus any cars it hears over
 // LoRa; messages and the waypoint go both ways too. Receivers keep the newest fix per car.
 
-let netCfg = { on: false };
+const DEFAULT_RELAY = "broker.hivemq.com";   // free public relay, no account needed
+let netCfg = { on: false, host: DEFAULT_RELAY };
 try { Object.assign(netCfg, JSON.parse(localStorage.getItem("netcfg") || "{}")); } catch (e) {}
 const net = { client: null, key: null, topic: null, state: "off", lastBridge: 0, lastWpt: 0 };
 
