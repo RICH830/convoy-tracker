@@ -206,13 +206,17 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
 .mapbtns button.off { border: 3px solid var(--accent); }
 /* Tags at the map edge pointing to people who are off screen */
 #edges { position: absolute; inset: 0; z-index: 700; pointer-events: none; overflow: hidden; }
-.edge { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 4px;
-  pointer-events: auto; cursor: pointer; background: rgba(0,0,0,.8); color: #fff; border: 2px solid var(--c);
-  border-radius: 14px; padding: 2px 8px 2px 4px; font-size: 12px; font-weight: 700; white-space: nowrap; }
-.edge .ar { width: 18px; height: 18px; border-radius: 50%; background: var(--c); display: grid; place-items: center; flex: none; }
-.edge .ar::before { content: ""; border: 5px solid transparent; border-left: 8px solid #fff; margin-left: 4px; }
+.edge { position: absolute; width: 30px; height: 30px; margin: -15px 0 0 -15px; pointer-events: auto; cursor: pointer; }
+.edge .d { position: absolute; inset: 0; border-radius: 50%; background: var(--c); border: 2px solid #fff; color: #fff;
+  display: grid; place-items: center; font-size: 11px; font-weight: 800; box-shadow: 0 1px 4px rgba(0,0,0,.6); text-shadow: 0 0 2px #000; }
+/* the arrow sits on the side of the dot facing the person */
+.edge .ar { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+.edge .ar::after { content: ""; position: absolute; left: 14px; top: -6px; border: 6px solid transparent; border-left: 9px solid var(--c);
+  filter: drop-shadow(0 0 1px #fff); }
+.edge .km { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); white-space: nowrap; background: rgba(0,0,0,.75);
+  color: #fff; font-size: 10px; font-weight: 700; padding: 0 4px; border-radius: 5px; }
 .edge.lost { opacity: .55; }
-.edge.sos { animation: sosflash 1s infinite; }
+.edge.sos .d { animation: sospulse 1s infinite; }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
@@ -841,28 +845,53 @@ const edgeTags = new Map();   // key -> element
 function renderEdges() {
   const box = $("edges"), size = map.getSize(), w = size.x, h = size.y;
   if (!w || !h) return;
-  const cx = w / 2, cy = h / 2, inset = 6, ref = myRef(), seen = new Set();
-  // Keep clear of the grid readout and the map credits along the bottom.
-  const bottom = tacMode() ? 66 : 24;
+  const cx = w / 2, cy = h / 2, inset = 20, ref = myRef(), seen = new Set();
   const items = [];
   for (const u of units.values()) {
-    if (u.slot === selfSlot() || !u.shown || !u.fix || sosFor(u.slot)) continue;   // an SOS gets its own red tag
+    if (u.slot === selfSlot() || !u.shown || !u.fix || sosFor(u.slot)) continue;   // an SOS gets its own red marker
     const col = tacMode() ? (TEAMS[u.team ?? 0] || TEAMS[0]).c : u.color;
-    items.push({ key: "u" + u.slot, name: u.name, lat: u.shown.lat, lon: u.shown.lon, col, lost: u.lost || u.stale });
+    items.push({ key: "u" + u.slot, txt: initials(u.name), lat: u.shown.lat, lon: u.shown.lon, col, lost: u.lost || u.stale });
   }
-  for (const x of sosList) if (x.on && x.lat != null) items.push({ key: "s" + x.id, name: "SOS " + x.name, lat: x.lat, lon: x.lon, col: "#c62828", sos: true });
+  for (const x of sosList) if (x.on && x.lat != null) items.push({ key: "s" + x.id, txt: "SOS", lat: x.lat, lon: x.lon, col: "#c62828", sos: true });
+
+  // The edge is a loop just inside the map; positions on it run clockwise from the top-left corner.
+  const x0 = inset, x1 = w - inset, y0 = inset, y1 = h - inset;
+  const W = x1 - x0, H = y1 - y0, P = 2 * (W + H);
+  const toT = (x, y) => y <= y0 + 0.5 ? x - x0 : x >= x1 - 0.5 ? W + (y - y0) : y >= y1 - 0.5 ? W + H + (x1 - x) : 2 * W + H + (y1 - y);
+  const fromT = (t) => { t = ((t % P) + P) % P;
+    return t < W ? [x0 + t, y0] : t < W + H ? [x1, y0 + t - W] : t < 2 * W + H ? [x1 - (t - W - H), y1] : [x0, y1 - (t - 2 * W - H)]; };
+  // Places a dot can't go: on top of the map's buttons, the grid readout or the credits.
+  const mr = map.getContainer().getBoundingClientRect();
+  const blocks = [...document.querySelectorAll("#map .leaflet-control, #gridBar")].filter(e => e.offsetParent)
+    .map(e => { const r = e.getBoundingClientRect(); return [r.left - mr.left - 22, r.top - mr.top - 22, r.right - mr.left + 22, r.bottom - mr.top + 22]; });
+  const free = (t) => { const [x, y] = fromT(t); return !blocks.some(([a, b, c, d]) => x > a && x < c && y > b && y < d); };
+
+  const placed = [];
   for (const it of items) {
     const pt = map.latLngToContainerPoint([it.lat, it.lon]);
     if (pt.x >= -12 && pt.x <= w + 12 && pt.y >= -12 && pt.y <= h + 12) continue;   // on screen (or its marker is): no tag
-    // Where the ray from the centre towards them meets the screen edge.
     const dx = pt.x - cx, dy = pt.y - cy;
-    const k = Math.min(dx ? (dx > 0 ? w - cx - inset : inset - cx) / dx : Infinity, dy ? (dy > 0 ? h - cy - bottom : inset - cy) / dy : Infinity);
+    const k = Math.min(dx ? (dx > 0 ? x1 - cx : x0 - cx) / dx : Infinity, dy ? (dy > 0 ? y1 - cy : y0 - cy) / dy : Infinity);
     const d = ref ? distM(ref, it) : distM({ lat: map.getCenter().lat, lon: map.getCenter().lng }, it);
-    const label = `${it.name} · ${tacMode() ? fmtKm(d) : fmtDist(d)}`;
+    placed.push({ ...it, t: toT(cx + dx * k, cy + dy * k), ang: Math.atan2(dy, dx) * 180 / Math.PI,
+                  km: tacMode() ? fmtKm(d) : fmtDist(d) });
+  }
+  // Walk round the edge in order, pushing each dot along until it has room and isn't on a control.
+  const GAP = 60;   // wide enough for the distances not to touch
+  placed.sort((a, b) => a.t - b.t);
+  let last = -Infinity;
+  for (const it of placed) {
+    let t = Math.max(it.t, last + GAP);
+    for (let i = 0; i < P / 4 && !free(t); i++) t += 4;
+    it.t = t;
+    last = t;
+  }
+
+  for (const it of placed) {
     let el = edgeTags.get(it.key);
     if (!el) {
       el = document.createElement("div");
-      el.innerHTML = `<div class="ar"></div><span></span>`;
+      el.innerHTML = `<div class="ar"></div><div class="d"></div><div class="km"></div>`;
       el.onclick = () => { sosFollowId = null; setFollow(false, true); map.panTo([+el.dataset.lat, +el.dataset.lon]); };
       box.appendChild(el);
       edgeTags.set(it.key, el);
@@ -872,12 +901,17 @@ function renderEdges() {
     el.style.setProperty("--c", it.col);
     el.dataset.lat = it.lat;
     el.dataset.lon = it.lon;
-    el.querySelector(".ar").style.transform = `rotate(${Math.atan2(dy, dx) * 180 / Math.PI}deg)`;
-    if (el.lastChild.textContent !== label) el.lastChild.textContent = label;
-    // Keep the whole tag on screen.
-    const tw = el.offsetWidth || 80, th = el.offsetHeight || 22;
-    el.style.left = Math.min(w - tw / 2 - inset, Math.max(tw / 2 + inset, cx + dx * k)) + "px";
-    el.style.top = Math.min(h - th / 2 - bottom, Math.max(th / 2 + inset, cy + dy * k)) + "px";
+    el.title = it.txt + " · " + it.km;
+    el.querySelector(".ar").style.transform = `rotate(${it.ang}deg)`;
+    // The distance sits straight inwards from the dot (below it on the top edge, beside it on the sides).
+    const tt = ((it.t % P) + P) % P, lab = el.children[2], lw = (lab.offsetWidth || 40) / 2 + 20;
+    const [ox, oy] = tt < W ? [0, 25] : tt < W + H ? [-lw, 0] : tt < 2 * W + H ? [0, -25] : [lw, 0];
+    lab.style.transform = `translate(calc(-50% + ${ox}px), calc(-50% + ${oy}px))`;
+    if (el.children[1].textContent !== it.txt) el.children[1].textContent = it.txt;
+    if (el.children[2].textContent !== it.km) el.children[2].textContent = it.km;
+    const [x, y] = fromT(it.t);
+    el.style.left = x + "px";
+    el.style.top = y + "px";
   }
   for (const [key, el] of edgeTags) if (!seen.has(key)) { el.remove(); edgeTags.delete(key); }
 }
