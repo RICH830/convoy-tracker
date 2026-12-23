@@ -197,6 +197,13 @@ body:not(.tac) .tac-only, body.tac .convoy-only { display: none !important; }
 .leaflet-popup-content .pb button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
 .rbl { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; background: rgba(0,0,0,.82); color: #fff;
   font-size: 13px; font-weight: 700; padding: 3px 8px; border-radius: 6px; border: 1px solid #00e5ff; }
+/* Show/hide the top menu and the people list to give the map more room */
+body.hide-menu header, body.hide-list #list { display: none; }
+body.hide-menu { padding-top: env(safe-area-inset-top); }
+.mapbtns { display: flex; flex-direction: column; gap: 8px; }
+.mapbtns button { width: 46px; height: 46px; min-height: 0; padding: 0; border-radius: 50%; font-size: 20px;
+  box-shadow: var(--shadow); display: grid; place-items: center; }
+.mapbtns button.off { border: 3px solid var(--accent); }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
@@ -425,6 +432,34 @@ const CompassControl = L.Control.extend({
   }
 });
 const compassEl = canRotate ? new CompassControl({ position: "topleft" }).addTo(map).getContainer() : null;
+
+// ☰ hides/shows the top menu, 👥 the people list. Remembered on this device.
+let hideMenu = false, hideList = false;
+try { hideMenu = localStorage.getItem("hideMenu") === "1"; hideList = localStorage.getItem("hideList") === "1"; } catch (e) {}
+const PanelsControl = L.Control.extend({
+  onAdd() {
+    const d = L.DomUtil.create("div", "mapbtns");
+    d.innerHTML = `<button id="btnMenuTgl" aria-label="Show or hide the menu">☰</button>` +
+                  `<button id="btnListTgl" aria-label="Show or hide the people list">👥</button>`;
+    L.DomEvent.disableClickPropagation(d);
+    L.DomEvent.disableScrollPropagation(d);
+    return d;
+  }
+});
+new PanelsControl({ position: "topright" }).addTo(map);
+function applyPanels() {
+  document.body.classList.toggle("hide-menu", hideMenu);
+  document.body.classList.toggle("hide-list", hideList);
+  $("btnMenuTgl").classList.toggle("off", hideMenu);
+  $("btnListTgl").classList.toggle("off", hideList);
+  $("btnMenuTgl").title = hideMenu ? "Show the menu" : "Hide the menu";
+  $("btnListTgl").title = hideList ? "Show the people list" : "Hide the people list";
+  try { localStorage.setItem("hideMenu", hideMenu ? "1" : "0"); localStorage.setItem("hideList", hideList ? "1" : "0"); } catch (e) {}
+  map.invalidateSize();
+}
+$("btnMenuTgl").onclick = () => { hideMenu = !hideMenu; applyPanels(); };
+$("btnListTgl").onclick = () => { hideList = !hideList; applyPanels(); };
+applyPanels();
 map.on("dragstart", () => { if (follow) setFollow(false); });
 // The list below the map changes height as cars appear; keep Leaflet's size in step.
 new ResizeObserver(() => map.invalidateSize()).observe($("map"));
