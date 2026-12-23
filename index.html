@@ -205,14 +205,23 @@ dialog h3 { margin: 18px 0 2px; font-size: 16px; border-top: 1px solid var(--lin
 <dialog id="dlg">
   <form method="dialog" id="cfgForm">
     <h2>Settings</h2>
+    <label for="cfgRole">This device is…</label>
+    <select id="cfgRole">
+      <option value="car">A car in the convoy</option>
+      <option value="home">A home base (a 🏠 on everyone's map)</option>
+      <option value="viewer">A viewer (read-only, not on the map)</option>
+    </select>
+    <p class="hint" id="roleHint"></p>
     <label for="cfgName">Name (shown to everyone, max 12 characters)</label>
     <input id="cfgName" maxlength="12" autocomplete="off">
+    <div id="cfgCarOnly">
     <label for="cfgSlot">Slot (each car needs a different one)</label>
     <select id="cfgSlot"></select>
     <label for="cfgNet">Convoy group ID (same for every car, 0–255)</label>
     <input id="cfgNet" type="number" min="0" max="255">
     <label for="cfgPwr">Transmit power (dBm)</label>
     <input id="cfgPwr" type="number" min="2" max="20">
+    </div>
     <p class="hint">Saved on the unit and on this phone. With no unit, they set who you are on the internet link.
       Changing the group ID clears the list of heard cars.</p>
     <h3>🌐 Internet link (optional)</h3>
@@ -426,9 +435,14 @@ function onRecord(dv) {
 // ---------------------------------------------------------------- render
 
 // Who we are: the unit's settings when connected, otherwise the ones saved on this phone.
-let ident = { name: "", slot: -1, net: 42 };
+let ident = { name: "", slot: -1, net: 42, role: "car" };
 try { Object.assign(ident, JSON.parse(localStorage.getItem("ident") || "{}")); } catch (e) {}
-function selfSlot() { return status ? status.slot : ident.slot; }
+// "car" (the default), "home" (a base shown as 🏠) or "viewer" (watches only, never shown).
+function role() { return ident.role === "home" || ident.role === "viewer" ? ident.role : "car"; }
+function selfSlot() { return role() !== "car" ? -1 : status ? status.slot : ident.slot; }
+// Where distances and directions are measured from.
+function homePos() { return ident.homeLat != null ? { lat: ident.homeLat, lon: ident.homeLon } : me; }
+function myRef() { return role() === "car" ? me : role() === "home" ? homePos() : null; }
 function selfName() { const s = selfSlot(); return units.get(s)?.nameFromUnit || ident.name || "Car " + (s + 1); }
 function groupId() { return status ? status.net : ident.net; }
 
@@ -477,7 +491,7 @@ function render() {
     let p = { lat: u.lat, lon: u.lon };
     if (u.moving && u.fixAt !== null && !u.lost) p = move(p, u.heading, u.speed * Math.min(now - u.fixAt, PREDICT_MAX_S));
     u.shown = p;
-    u.dist = me ? distM(me, p) : null;
+    u.dist = myRef() ? distM(myRef(), p) : null;
 
     placeMarker(u, p, markerHtml(u, u.name), 0);
     const pts = u.trail.map(t => [t.lat, t.lon]).concat([[p.lat, p.lon]]);
@@ -486,8 +500,11 @@ function render() {
     others.push(u);
   }
 
-  // Our own position.
-  if (me) {
+  renderHomes();
+
+  // Our own position (cars only).
+  if (role() !== "car" && window.meMarker) { window.meMarker.remove(); window.meMarker = null; meState.marker = null; meState.html = ""; }
+  if (me && role() === "car") {
     const mine = { marker: window.meMarker, html: meState.html, color: mySlot >= 0 ? COLORS[mySlot] : "#555", text: "Me", lost: false, alert: alertOn,
                    moving: me.speed > 1.5, heading: me.heading || 0 };
     placeMarker(mine, me, markerHtml(mine, "You"), 1000);
@@ -515,7 +532,26 @@ function placeMarker(o, p, html, z) {
   if (o.html !== html) { o.marker.setIcon(icon()); o.html = html; }
 }
 
+function fitAll(others) {
+  const pts = others.filter(u => u.shown && !u.lost).map(u => [u.shown.lat, u.shown.lon]);
+  for (const h of homes.values()) pts.push([h.lat, h.lon]);
+  const r = myRef();
+  if (r) pts.push([r.lat, r.lon]);
+  if (wpt.active) pts.push([wpt.lat, wpt.lon]);
+  if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: 15 });
+}
+
 function updateView(others) {
+  if (role() !== "car") {
+    // Keep the whole convoy in view, re-fitting every 10 s, until someone moves the map.
+    const t = performance.now();
+    if ((follow && t - (updateView.lastFit || 0) > 10000) || (!follow && window.fitPending)) {
+      fitAll(others);
+      updateView.lastFit = t;
+      window.fitPending = false;
+    }
+    return;
+  }
   if (follow && me) {
     // Heading up: put your dot in the lower part of the screen so you see more of the road ahead.
     let c = { lat: me.lat, lon: me.lon };
@@ -535,16 +571,17 @@ function updateView(others) {
 
 function renderList(others) {
   const list = $("list");
-  if (!others.length) {
+  if (!others.length && !homes.size) {
     list.innerHTML = `<div class="empty">${status || demo || net.state === "online" ? "No other cars heard yet." : "Connect your LoRa unit, or set up the internet link in ⚙, to see the convoy."}</div>`;
     return;
   }
   others.sort((a, b) => (a.lost - b.lost) || ((a.dist ?? 1e12) - (b.dist ?? 1e12)) || a.slot - b.slot);
-  const myHeading = me && me.speed > 1.5 ? me.heading : null;
+  const ref = myRef();
+  const myHeading = role() === "car" && me && me.speed > 1.5 ? me.heading : null;
   list.innerHTML = others.map(u => {
-    const dist = u.dist != null && u.fix ? fmtDist(u.dist) : (u.fix ? "—" : "no GPS");
-    const dir = u.dist != null && me && u.shown ? (myHeading !== null ? clockDir(bearing(me, u.shown), myHeading)
-                : ["N","NE","E","SE","S","SW","W","NW"][Math.round(bearing(me, u.shown) / 45) % 8]) : "";
+    const dist = u.dist != null && u.fix ? fmtDist(u.dist) : (u.fix ? (ref ? "—" : "") : "no GPS");
+    const dir = u.dist != null && ref && u.shown ? (myHeading !== null ? clockDir(bearing(ref, u.shown), myHeading)
+                : ["N","NE","E","SE","S","SW","W","NW"][Math.round(bearing(ref, u.shown) / 45) % 8]) : "";
     const meta = [
       u.fix ? Math.round(u.speed * 2.23694) + " mph" : null,
       u.batt !== 255 && u.batt !== undefined ? "unit " + u.batt + "%" : null,
@@ -559,16 +596,78 @@ function renderList(others) {
       <div class="meta">${esc(meta)}${dir ? " · " + dir : ""}</div>
       <div class="ago">${u.stale ? "GPS paused " + fmtAgo(u.fixAgeS).replace(" ago", "") : fmtAgo(u.age)}</div>
     </div>`;
+  }).join("") + [...homes.values()].map(h => {
+    const d = ref ? fmtDist(distM(ref, h)) : "";
+    return `<div class="unit">
+      <div class="dot" style="background:#455a64">🏠</div>
+      <div class="name">${esc(h.name)}</div>
+      <div class="dist">${d}</div>
+      <div class="meta">Home base</div>
+      <div class="ago"></div>
+    </div>`;
   }).join("");
+}
+
+// ---------------------------------------------------------------- home bases
+
+const HOME_FORGET_S = 90;
+const homes = new Map();   // id -> { name, lat, lon, seenAt, marker, html }
+let homeId = "";
+try { homeId = localStorage.getItem("homeId") || ""; } catch (e) {}
+if (!homeId) { homeId = Math.random().toString(36).slice(2, 10); try { localStorage.setItem("homeId", homeId); } catch (e) {} }
+const ownHome = { marker: null, html: "" };
+
+function homeHtml(name) {
+  return `<div class="mk"><div class="c" style="background:#455a64;font-size:16px">🏠</div><div class="lbl">${esc(name)}</div></div>`;
+}
+
+function renderHomes() {
+  const now = performance.now() / 1000;
+  for (const [id, h] of homes) {
+    if (now - h.seenAt > HOME_FORGET_S) { h.marker?.remove(); homes.delete(id); continue; }
+    placeMarker(h, h, homeHtml(h.name), 200);
+  }
+  const hp = role() === "home" ? homePos() : null;
+  if (hp) placeMarker(ownHome, hp, homeHtml((ident.name || "Home") + " (you)"), 200);
+  else if (ownHome.marker) { ownHome.marker.remove(); ownHome.marker = null; ownHome.html = ""; }
+}
+
+function setHomeHere(latlng) {
+  if (!confirm("Set your home base here?")) return;
+  ident.homeLat = +latlng.lat.toFixed(6);
+  ident.homeLon = +latlng.lng.toFixed(6);
+  try { localStorage.setItem("ident", JSON.stringify(ident)); } catch (e) {}
+  net.lastHome = 0;   // tell the convoy straight away
+  toast("🏠 Home base set");
+  render();
+}
+
+// Show only the buttons that make sense for this device.
+function applyRole() {
+  const r = role();
+  $("btnConnect").style.display = r === "car" ? "" : "none";
+  $("btnAlert").style.display = r === "car" ? "" : "none";
+  $("btnWpt").style.display = r === "car" ? "" : "none";
+  if (r !== "car" && placing) setPlacing(false);
+  setFollow(follow);
 }
 
 function renderStatus(others) {
   const el = $("status");
   if (demo) { el.innerHTML = `<span class="pill warn">Demo mode</span><span>Simulated convoy of ${others.length + 1} cars</span>`; return; }
   const parts = [];
+  const r = role();
   const netPill = { online: `<span class="pill ok">🌐 Online</span>`, connecting: `<span class="pill warn">🌐 Connecting…</span>`,
                     offline: `<span class="pill warn">🌐 No signal</span>`, failed: `<span class="pill bad">🌐 Login failed</span>`,
                     nolib: `<span class="pill bad">🌐 Unavailable</span>` }[net.state];
+  if (r !== "car") {
+    parts.push(r === "home" ? `<span class="pill ok">🏠 Home base</span>` : `<span class="pill ok">👁 Viewer</span>`);
+    parts.push(netPill || `<span class="pill warn">🌐 Turn on the internet link in ⚙</span>`);
+    if (r === "home") parts.push(ident.homeLat != null ? `<span>Home set on map</span>`
+      : me ? `<span>Using this device's location</span>` : `<span class="pill warn">Long-press the map to set home</span>`);
+    el.innerHTML = parts.join("");
+    return;
+  }
   if (netPill) parts.push(netPill);
   if (!dev || !status) {
     parts.push(!dev ? `<span>No unit</span>` : `<span class="pill warn">${connecting ? "Connecting…" : "Waiting for unit"}</span>`);
@@ -597,7 +696,7 @@ function renderAlertBtn() {
 
 function setFollow(on) {
   follow = on;
-  $("btnView").textContent = on ? "Fit all" : "Follow me";
+  $("btnView").textContent = role() !== "car" ? (on ? "Free move" : "Auto-fit") : on ? "Fit all" : "Follow me";
   if (!on) window.fitPending = true;
   render();
 }
@@ -614,7 +713,7 @@ function toast(t) {
 
 function startGps() {
   if (!("geolocation" in navigator)) { toast("This browser has no GPS access"); return; }
-  navigator.geolocation.watchPosition(onPhonePos, (e) => toast("GPS: " + e.message),
+  navigator.geolocation.watchPosition(onPhonePos, (e) => { if (role() !== "viewer" && e.message) toast("GPS: " + e.message); },
     { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 });
 }
 
@@ -625,7 +724,7 @@ function onPhonePos(p) {
   const heading = (c.heading === null || isNaN(c.heading)) ? (me ? me.heading : 0) : c.heading;
   me = { lat: c.latitude, lon: c.longitude, speed, heading, acc: c.accuracy, t: performance.now() / 1000,
          ts: Math.min(p.timestamp || Date.now(), Date.now()) };
-  sendPos(c.heading === null || isNaN(c.heading));
+  if (role() === "car") sendPos(c.heading === null || isNaN(c.heading));
   render();
 }
 
@@ -687,10 +786,11 @@ function whoSet(w) {
 }
 
 function wptDirection() {
-  if (!me || !wpt.active) return null;
-  const d = distM(me, wpt), b = bearing(me, wpt);
+  const r = myRef();
+  if (!r || !wpt.active) return null;
+  const d = distM(r, wpt), b = bearing(r, wpt);
   const compass = POINTS[Math.round(b / 45) % 8] + " " + Math.round(b) + "°";
-  const clock = me.speed > 1.5 ? clockDir(b, me.heading) : null;
+  const clock = role() === "car" && me.speed > 1.5 ? clockDir(b, me.heading) : null;
   return { d, b, compass, clock };
 }
 
@@ -714,13 +814,14 @@ function renderWaypoint() {
   const dir = wptDirection();
   if (dir) {
     // Dotted line from you to the pin, with distance and direction half way along.
-    const pts = [[me.lat, me.lon], [wpt.lat, wpt.lon]];
+    const r = myRef();
+    const pts = [[r.lat, r.lon], [wpt.lat, wpt.lon]];
     if (!wptLayer.line) wptLayer.line = L.polyline(pts, { color: "#d32f2f", weight: 5, opacity: .9, dashArray: "1 11", lineCap: "round", interactive: false }).addTo(map);
     else wptLayer.line.setLatLngs(pts);
     // Label sits 60% of the way to the pin; hidden when the two are too close on screen to fit it.
-    const a = map.latLngToContainerPoint([me.lat, me.lon]), z = map.latLngToContainerPoint([wpt.lat, wpt.lon]);
+    const a = map.latLngToContainerPoint([r.lat, r.lon]), z = map.latLngToContainerPoint([wpt.lat, wpt.lon]);
     const roomy = a.distanceTo(z) > 170;
-    const mid = [me.lat + (wpt.lat - me.lat) * .6, me.lon + (wpt.lon - me.lon) * .6];
+    const mid = [r.lat + (wpt.lat - r.lat) * .6, r.lon + (wpt.lon - r.lon) * .6];
     const lbl = roomy && `<div class="wlbl">${fmtDist(dir.d)} · ${dir.compass}${dir.clock ? " · " + dir.clock : ""}</div>`;
     const lblIcon = () => L.divIcon({ className: "", html: lbl, iconSize: [0, 0] });
     if (!lbl) {
@@ -784,17 +885,17 @@ async function sendWaypoint(active, lat, lon, label) {
 
 const recentMsgs = new Map();   // "slot|text" -> when we last showed it
 
-function deliverMessage(slot, text, viaNet) {
-  const key = slot + "|" + text, t = Date.now();
+function deliverMessage(slot, text, viaNet, from) {
+  const key = slot + "|" + (from || "") + "|" + text, t = Date.now();
   for (const [k, at] of recentMsgs) if (t - at > 20000) recentMsgs.delete(k);
   if (recentMsgs.has(key)) return;            // already arrived the other way
   recentMsgs.set(key, t);
-  receiveMessage(slot, text);
+  receiveMessage(slot, text, from);
   if (!viaNet) netPublish({ t: "m", s: slot, x: text });   // pass radio messages on to internet-only cars
 }
 
-function receiveMessage(slot, text) {
-  const u = getUnit(slot);
+function receiveMessage(slot, text, from) {
+  const u = slot >= 0 ? getUnit(slot) : { name: from || "Home", color: "#455a64" };
   history.unshift({ who: u.name, color: u.color, text, t: new Date() });
   if (history.length > 30) history.pop();
   renderHistory();
@@ -837,7 +938,13 @@ function renderHistory() {
 async function sendMessage(text) {
   text = cleanText(text);
   if (!text) return;
-  if (!demo) {
+  if (role() === "viewer") return;
+  if (role() === "home" && !demo) {
+    if (net.state !== "online") { toast("Turn on the internet link in ⚙ first"); return; }
+    const from = "🏠 " + (ident.name || "Home");
+    recentMsgs.set("-1|" + from + "|" + text, Date.now());
+    netPublish({ t: "m", s: -1, hn: from, x: text });
+  } else if (!demo) {
     if (!msgChr && net.state !== "online") {
       toast(dev ? "This unit's firmware has no messaging – reflash it" : "Connect your unit or the internet link first");
       return;
@@ -846,7 +953,7 @@ async function sendMessage(text) {
       try { await msgChr.writeValueWithResponse(new TextEncoder().encode(text)); }
       catch (e) { toast("Send failed: " + e.message); return; }
     }
-    recentMsgs.set(selfSlot() + "|" + text, Date.now());
+    recentMsgs.set(selfSlot() + "||" + text, Date.now());
     netPublish({ t: "m", s: selfSlot(), x: text });
   }
   history.unshift({ who: "You", color: "var(--accent)", text, t: new Date() });
@@ -893,6 +1000,11 @@ function saveQuick(list) {
 function openMessages() {
   editingQuick = false;
   renderQuick();
+  // Viewers only read the message history.
+  const ro = role() === "viewer";
+  for (const id of ["quick", "btnEditQuick"]) $(id).style.display = ro ? "none" : "";
+  document.querySelector("#dlgMsg .sendrow").style.display = ro ? "none" : "";
+  document.querySelector("#dlgMsg h2").textContent = ro ? "Convoy messages" : "Message the convoy";
   $("chkSpeak").checked = speak;
   renderHistory();
   $("dlgMsg").showModal();
@@ -951,6 +1063,8 @@ function onDisconnected() {
 async function openSettings() {
   const sel = $("cfgSlot");
   if (!sel.options.length) for (let i = 0; i < 8; i++) sel.add(new Option("Slot " + (i + 1), i));
+  $("cfgRole").value = role();
+  showRoleFields();
   $("cfgName").value = ident.name;
   sel.value = Math.max(0, ident.slot);
   $("cfgNet").value = ident.net;
@@ -960,7 +1074,7 @@ async function openSettings() {
   $("netUser").value = netCfg.user || "";
   $("netPass").value = netCfg.pass || "";
   $("netKey").value = netCfg.key || "";
-  if (cfgChr) {
+  if (cfgChr && role() === "car") {
     try {
       const v = await cfgChr.readValue();
       $("cfgNet").value = v.getUint8(0);
@@ -974,17 +1088,26 @@ async function openSettings() {
   $("dlg").showModal();
 }
 
+function showRoleFields() {
+  const r = $("cfgRole").value;
+  $("cfgCarOnly").style.display = r === "car" ? "" : "none";
+  $("roleHint").textContent = r === "home"
+    ? "Shows a 🏠 on everyone's map and can send messages. Uses this device's location, or long-press the map to set it. Needs the internet link."
+    : r === "viewer" ? "Watches the convoy without appearing on it or sending anything. Needs the internet link." : "";
+}
+
 async function saveSettings() {
   const name = $("cfgName").value.replace(/[^\x20-\x7e]/g, "").slice(0, 12);
   const netId = Math.max(0, Math.min(255, parseInt($("cfgNet").value) || 0));
   const slot = parseInt($("cfgSlot").value) || 0;
-  const identChanged = netId !== ident.net || slot !== ident.slot;
-  ident = { name, slot, net: netId };
+  const newRole = $("cfgRole").value;
+  const identChanged = netId !== ident.net || slot !== ident.slot || newRole !== role();
+  ident = { ...ident, name, slot, net: netId, role: newRole };
   netCfg = { on: $("netOn").checked, host: $("netHost").value.trim() || DEFAULT_RELAY, user: $("netUser").value.trim(),
              pass: $("netPass").value, key: $("netKey").value };
   try { localStorage.setItem("ident", JSON.stringify(ident)); localStorage.setItem("netcfg", JSON.stringify(netCfg)); } catch (e) {}
   let unitSaved = false;
-  if (cfgChr) {
+  if (cfgChr && newRole === "car") {
     const b = new Uint8Array(15);
     b[0] = netId;
     b[1] = slot;
@@ -999,8 +1122,9 @@ async function saveSettings() {
     window.meMarker?.remove();
     window.meMarker = null;
   }
+  applyRole();
   netStart();
-  toast(unitSaved ? "Saved to unit and phone" : "Saved on this phone");
+  toast(unitSaved ? "Saved to unit and phone" : "Saved on this device");
 }
 
 async function keepAwake() {
@@ -1100,6 +1224,13 @@ async function netReceive(payload) {
     for (const c of obj.c) netCar(c, obj.f, mine, heard);
   } else if (obj.t === "m" && typeof obj.x === "string" && obj.s >= 0 && obj.s < 8 && obj.s !== mine) {
     deliverMessage(obj.s, cleanText(obj.x), true);
+  } else if (obj.t === "m" && typeof obj.x === "string" && obj.s === -1 && typeof obj.hn === "string") {
+    deliverMessage(-1, cleanText(obj.x), true, obj.hn.slice(0, 20));
+  } else if (obj.t === "h" && typeof obj.id === "string" && obj.id !== homeId && typeof obj.la === "number" && typeof obj.lo === "number") {
+    const h = homes.get(obj.id) || { marker: null, html: "" };
+    Object.assign(h, { name: cleanText(String(obj.n || "Home")).slice(0, 12) || "Home", lat: obj.la, lon: obj.lo,
+                       seenAt: performance.now() / 1000 });
+    homes.set(obj.id, h);
   } else if (obj.t === "w") {
     netWaypoint(obj);
   }
@@ -1151,6 +1282,12 @@ function netPublishWaypoint() {
 function netTick() {
   if (net.state !== "online") return;
   const mine = selfSlot(), t = Date.now(), cars = [];
+  // A home base says where it is every 10 s; others forget it after 90 s of silence.
+  const hp = role() === "home" ? homePos() : null;
+  if (hp && t - (net.lastHome || 0) > 10000) {
+    net.lastHome = t;
+    netPublish({ t: "h", id: homeId, n: ident.name || "Home", la: +hp.lat.toFixed(6), lo: +hp.lon.toFixed(6) });
+  }
   if (me && me.ts && mine >= 0 && !demo) {
     cars.push({ s: mine, n: selfName(), la: +me.lat.toFixed(6), lo: +me.lon.toFixed(6), sp: +(me.speed || 0).toFixed(1),
                 h: Math.round(me.heading || 0), b: status?.batt ?? 255, pb: phoneBatt, a: alertOn ? 1 : 0, ts: me.ts });
@@ -1257,7 +1394,9 @@ $("btnWpt").onclick = () => {
   else { setPlacing(true); if (follow) setFollow(false); }
 };
 map.on("click", (e) => { if (placing) openWaypoint(e.latlng); });
-map.on("contextmenu", (e) => openWaypoint(e.latlng));   // long-press anywhere also drops a pin
+// Long-press: a car drops a pin, a home base sets where home is.
+map.on("contextmenu", (e) => { if (role() === "car") openWaypoint(e.latlng); else if (role() === "home") setHomeHere(e.latlng); });
+$("cfgRole").onchange = showRoleFields;
 $("wptBar").onclick = () => { if (wpt.active) openWaypoint(null); };
 $("btnWptShow").onclick = () => { $("dlgWpt").close(); setFollow(false); map.setView([wpt.lat, wpt.lon], Math.max(map.getZoom(), 14)); };
 $("btnWptCancel").onclick = () => $("dlgWpt").close();
@@ -1288,6 +1427,7 @@ if (navigator.getBattery) navigator.getBattery().then(b => {
   b.addEventListener("levelchange", upd);
 });
 
+applyRole();
 startGps();
 setInterval(render, 250);
 setInterval(netTick, 1000);
