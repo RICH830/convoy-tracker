@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet-rotate@0.2.8/dist/leaflet-rotate.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.15.2/dist/mqtt.min.js"></script>
 <style>
 :root {
   --bg: #f4f5f7; --panel: #ffffff; --text: #15181d; --muted: #5b6370; --line: #dde1e6;
@@ -134,6 +135,8 @@ body.placing #placeHint { display: block; }
 .compass .mode { position: absolute; bottom: -18px; left: 50%; transform: translateX(-50%); white-space: nowrap;
   font-size: 11px; font-weight: 700; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; }
 .compass.on { border-color: var(--accent); }
+dialog { max-height: calc(100dvh - 32px); overflow-y: auto; }
+dialog h3 { margin: 18px 0 2px; font-size: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
@@ -201,7 +204,7 @@ body.placing #placeHint { display: block; }
 
 <dialog id="dlg">
   <form method="dialog" id="cfgForm">
-    <h2>Unit settings</h2>
+    <h2>Settings</h2>
     <label for="cfgName">Name (shown to everyone, max 12 characters)</label>
     <input id="cfgName" maxlength="12" autocomplete="off">
     <label for="cfgSlot">Slot (each car needs a different one)</label>
@@ -210,11 +213,23 @@ body.placing #placeHint { display: block; }
     <input id="cfgNet" type="number" min="0" max="255">
     <label for="cfgPwr">Transmit power (dBm)</label>
     <input id="cfgPwr" type="number" min="2" max="20">
-    <p class="hint">Saved on the unit itself. Changing the group ID clears the list of heard units.</p>
+    <p class="hint">Saved on the unit and on this phone. With no unit, they set who you are on the internet link.
+      Changing the group ID clears the list of heard cars.</p>
+    <h3>🌐 Internet link (optional)</h3>
+    <p class="hint">Shares the convoy over mobile data as well as LoRa. Every phone needs the same relay details and convoy password.</p>
+    <label class="check"><input type="checkbox" id="netOn"> Use mobile data when available</label>
+    <label for="netHost">Relay address (from HiveMQ)</label>
+    <input id="netHost" placeholder="abc123xyz.s1.eu.hivemq.cloud" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="netUser">Relay username</label>
+    <input id="netUser" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <label for="netPass">Relay password</label>
+    <input id="netPass" type="password" autocomplete="off">
+    <label for="netKey">Convoy password (scrambles your data so only the convoy can read it)</label>
+    <input id="netKey" type="password" autocomplete="off">
     <div class="row">
       <button type="button" id="btnDemo">Demo mode</button>
       <button value="cancel">Cancel</button>
-      <button id="btnSave" class="primary" value="save">Save to unit</button>
+      <button id="btnSave" class="primary" value="save">Save</button>
     </div>
   </form>
 </dialog>
@@ -339,6 +354,14 @@ function onRecord(dv) {
   const type = dv.getUint8(0), now = performance.now() / 1000;
   if (type === 1 && dv.byteLength >= 20) {
     const b1 = dv.getUint8(1), slot = b1 & 7, u = getUnit(slot);
+    const fa0 = dv.getUint8(18), loraFix = fa0 === 255 ? null : Date.now() - fa0 * 100;
+    u.rssi = dv.getInt8(15);
+    u.snr = dv.getInt8(16);
+    u.loraAt = now - dv.getUint8(17) / 10;
+    // The internet already gave us a newer position for this car: keep it.
+    if (u.src === "net" && u.fixEpoch && (!loraFix || u.fixEpoch > loraFix + 500)) return;
+    u.src = "lora";
+    u.fixEpoch = loraFix;
     u.fix   = !!(b1 & 0x08);
     u.alert = !!(b1 & 0x10);
     u.gps   = !!(b1 & 0x20);
@@ -369,14 +392,14 @@ function onRecord(dv) {
       if (!c) break;
       name += String.fromCharCode(c);
     }
-    if (name) getUnit(slot).name = name;
+    if (name) { const u = getUnit(slot); u.name = name; u.nameFromUnit = name; }
   } else if (type === 5 && dv.byteLength >= 13) {
     const f = dv.getUint8(1);
     wptIncoming = { known: !!(f & 1), active: !!(f & 2), origin: dv.getUint8(2) & 7, version: dv.getUint16(3, true),
                     lat: dv.getInt32(5, true) / 1e7, lon: dv.getInt32(9, true) / 1e7, label: "" };
   } else if (type === 6 && wptIncoming) {
     for (let i = 1; i < dv.byteLength; i++) wptIncoming.label += String.fromCharCode(dv.getUint8(i));
-    setWaypoint(wptIncoming);
+    onUnitWaypoint(wptIncoming);
     wptIncoming = null;
   } else if (type === 4 && dv.byteLength >= 6) {
     // Message pieces: origin | id | total | offset | text
@@ -389,7 +412,7 @@ function onRecord(dv) {
     if (parts.filter(c => c !== undefined).length >= total) {
       msgParts.delete(key);
       msgSeen.add(key);
-      receiveMessage(origin, parts.join(""));
+      deliverMessage(origin, parts.join(""), false);
     }
   } else if (type === 3 && dv.byteLength >= 10) {
     const f = dv.getUint8(3);
@@ -402,7 +425,12 @@ function onRecord(dv) {
 
 // ---------------------------------------------------------------- render
 
-function selfSlot() { return status ? status.slot : -1; }
+// Who we are: the unit's settings when connected, otherwise the ones saved on this phone.
+let ident = { name: "", slot: -1, net: 42 };
+try { Object.assign(ident, JSON.parse(localStorage.getItem("ident") || "{}")); } catch (e) {}
+function selfSlot() { return status ? status.slot : ident.slot; }
+function selfName() { const s = selfSlot(); return units.get(s)?.nameFromUnit || ident.name || "Car " + (s + 1); }
+function groupId() { return status ? status.net : ident.net; }
 
 function setHeadingUp(on) {
   headingUp = on;
@@ -508,7 +536,7 @@ function updateView(others) {
 function renderList(others) {
   const list = $("list");
   if (!others.length) {
-    list.innerHTML = `<div class="empty">${status || demo ? "No other units heard yet." : "Connect your LoRa unit to see the convoy."}</div>`;
+    list.innerHTML = `<div class="empty">${status || demo || net.state === "online" ? "No other cars heard yet." : "Connect your LoRa unit, or set up the internet link in ⚙, to see the convoy."}</div>`;
     return;
   }
   others.sort((a, b) => (a.lost - b.lost) || ((a.dist ?? 1e12) - (b.dist ?? 1e12)) || a.slot - b.slot);
@@ -521,7 +549,8 @@ function renderList(others) {
       u.fix ? Math.round(u.speed * 2.23694) + " mph" : null,
       u.batt !== 255 && u.batt !== undefined ? "unit " + u.batt + "%" : null,
       u.phoneBatt !== 255 && u.phoneBatt !== undefined ? "phone " + u.phoneBatt + "%" : null,
-      u.relayed ? "via " + (units.get(u.via)?.name || "slot " + (u.via + 1)) : (u.rssi !== undefined ? u.rssi + " dBm" : null),
+      u.src === "net" ? "🌐 internet" + (u.netVia != null ? " via " + (units.get(u.netVia)?.name || "slot " + (u.netVia + 1)) : "")
+        : u.relayed ? "📡 via " + (units.get(u.via)?.name || "slot " + (u.via + 1)) : (u.rssi !== undefined ? "📡 " + u.rssi + " dBm" : null),
     ].filter(Boolean).join(" · ");
     return `<div class="unit ${u.lost || u.stale ? "lost" : ""} ${u.alert ? "alert" : ""}">
       <div class="dot" style="background:${u.color}">${u.slot + 1}</div>
@@ -536,9 +565,18 @@ function renderList(others) {
 function renderStatus(others) {
   const el = $("status");
   if (demo) { el.innerHTML = `<span class="pill warn">Demo mode</span><span>Simulated convoy of ${others.length + 1} cars</span>`; return; }
-  if (!dev) { el.innerHTML = "<span>Not connected</span>"; return; }
-  if (!status) { el.innerHTML = `<span class="pill warn">${connecting ? "Connecting…" : "Waiting for unit"}</span>`; return; }
   const parts = [];
+  const netPill = { online: `<span class="pill ok">🌐 Online</span>`, connecting: `<span class="pill warn">🌐 Connecting…</span>`,
+                    offline: `<span class="pill warn">🌐 No signal</span>`, failed: `<span class="pill bad">🌐 Login failed</span>`,
+                    nolib: `<span class="pill bad">🌐 Unavailable</span>` }[net.state];
+  if (netPill) parts.push(netPill);
+  if (!dev || !status) {
+    parts.push(!dev ? `<span>No unit</span>` : `<span class="pill warn">${connecting ? "Connecting…" : "Waiting for unit"}</span>`);
+    if (!dev && selfSlot() >= 0) parts.push(`<span>Slot <b>${selfSlot() + 1}</b></span>`);
+    parts.push(me ? `<span>Phone GPS ±${Math.round(me.acc)} m</span>` : `<span class="pill warn">No GPS</span>`);
+    el.innerHTML = parts.join("");
+    return;
+  }
   parts.push(posChr ? `<span class="pill ok">Connected</span>` : `<span class="pill bad">Reconnecting…</span>`);
   if (!status.radioOk) parts.push(`<span class="pill bad">Radio fault</span>`);
   if (status.conflict) parts.push(`<span class="pill bad">Slot ${status.slot + 1} clash – change slot</span>`);
@@ -585,7 +623,8 @@ function onPhonePos(p) {
   const c = p.coords;
   const speed = c.speed ?? 0;
   const heading = (c.heading === null || isNaN(c.heading)) ? (me ? me.heading : 0) : c.heading;
-  me = { lat: c.latitude, lon: c.longitude, speed, heading, acc: c.accuracy, t: performance.now() / 1000 };
+  me = { lat: c.latitude, lon: c.longitude, speed, heading, acc: c.accuracy, t: performance.now() / 1000,
+         ts: Math.min(p.timestamp || Date.now(), Date.now()) };
   sendPos(c.heading === null || isNaN(c.heading));
   render();
 }
@@ -609,6 +648,32 @@ async function sendPos(noHeading) {
 // ---------------------------------------------------------------- waypoint
 
 const POINTS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+
+const sameSpot = (a, b) => !!a && !!b && a.active === b.active &&
+  (!a.active || (Math.abs(a.lat - b.lat) < 1e-6 && Math.abs(a.lon - b.lon) < 1e-6 && a.label === b.label));
+let unitWpt = null;   // last waypoint the unit reported
+
+// The unit reported its waypoint (it changes when the LoRa side changes it).
+function onUnitWaypoint(w) {
+  const first = !unitWpt, changed = first || w.version !== unitWpt.version;
+  unitWpt = w;
+  if (!w.known || sameSpot(w, wpt)) return;
+  if (first && wpt.known) { writeUnitWaypoint(wpt); return; }   // we already have the convoy's newer one from the internet
+  if (!changed && wpt.known) return;
+  setWaypoint({ ...w, nv: (wpt.nv || 0) + 1 });
+  netPublishWaypoint();
+}
+
+async function writeUnitWaypoint(w) {
+  if (!wptChr) return false;
+  const label = (w.label || "").replace(/[^\x20-\x7e]/g, "").slice(0, 18);
+  const b = new DataView(new ArrayBuffer(9 + label.length));
+  b.setUint8(0, w.active ? 0 : 1);
+  b.setInt32(1, Math.round((w.lat || 0) * 1e7), true);
+  b.setInt32(5, Math.round((w.lon || 0) * 1e7), true);
+  for (let i = 0; i < label.length; i++) b.setUint8(9 + i, label.charCodeAt(i));
+  try { await wptChr.writeValueWithResponse(b.buffer); return true; } catch (e) { toast("Send failed: " + e.message); return false; }
+}
 
 function setWaypoint(w) {
   const moved = w.lat !== wpt.lat || w.lon !== wpt.lon;
@@ -700,23 +765,33 @@ function openWaypoint(latlng) {
 
 async function sendWaypoint(active, lat, lon, label) {
   label = label.replace(/[^\x20-\x7e]/g, "").trim().slice(0, 18);
+  const w = { known: true, active, origin: selfSlot(), lat, lon, label, nv: (wpt.nv || 0) + 1 };
   if (demo) {
-    setWaypoint({ known: true, active, origin: selfSlot(), version: (wpt.version || 0) + 1, lat, lon, label });
+    setWaypoint({ ...w, version: (wpt.version || 0) + 1 });
   } else {
-    if (!wptChr) { toast(dev ? "This unit's firmware has no waypoints – reflash it" : "Connect your unit first"); return; }
-    const b = new DataView(new ArrayBuffer(9 + label.length));
-    b.setUint8(0, active ? 0 : 1);
-    b.setInt32(1, Math.round(lat * 1e7), true);
-    b.setInt32(5, Math.round(lon * 1e7), true);
-    for (let i = 0; i < label.length; i++) b.setUint8(9 + i, label.charCodeAt(i));
-    try { await wptChr.writeValueWithResponse(b.buffer); } catch (e) { toast("Send failed: " + e.message); return; }
-    // Show it straight away; the unit confirms with the convoy's version.
-    setWaypoint({ ...wpt, known: true, active, origin: selfSlot(), lat, lon, label });
+    if (!wptChr && net.state !== "online") {
+      toast(dev ? "This unit's firmware has no waypoints – reflash it" : "Connect your unit or the internet link first");
+      return;
+    }
+    if (wptChr && !(await writeUnitWaypoint(w))) return;
+    setWaypoint(w);   // show it straight away
+    netPublishWaypoint();
   }
   toast(active ? "📍 Waypoint sent to convoy" : "Waypoint cleared for everyone");
 }
 
 // ---------------------------------------------------------------- messages
+
+const recentMsgs = new Map();   // "slot|text" -> when we last showed it
+
+function deliverMessage(slot, text, viaNet) {
+  const key = slot + "|" + text, t = Date.now();
+  for (const [k, at] of recentMsgs) if (t - at > 20000) recentMsgs.delete(k);
+  if (recentMsgs.has(key)) return;            // already arrived the other way
+  recentMsgs.set(key, t);
+  receiveMessage(slot, text);
+  if (!viaNet) netPublish({ t: "m", s: slot, x: text });   // pass radio messages on to internet-only cars
+}
 
 function receiveMessage(slot, text) {
   const u = getUnit(slot);
@@ -763,9 +838,16 @@ async function sendMessage(text) {
   text = cleanText(text);
   if (!text) return;
   if (!demo) {
-    if (!msgChr) { toast(dev ? "This unit's firmware has no messaging – reflash it" : "Connect your unit first"); return; }
-    try { await msgChr.writeValueWithResponse(new TextEncoder().encode(text)); }
-    catch (e) { toast("Send failed: " + e.message); return; }
+    if (!msgChr && net.state !== "online") {
+      toast(dev ? "This unit's firmware has no messaging – reflash it" : "Connect your unit or the internet link first");
+      return;
+    }
+    if (msgChr) {
+      try { await msgChr.writeValueWithResponse(new TextEncoder().encode(text)); }
+      catch (e) { toast("Send failed: " + e.message); return; }
+    }
+    recentMsgs.set(selfSlot() + "|" + text, Date.now());
+    netPublish({ t: "m", s: selfSlot(), x: text });
   }
   history.unshift({ who: "You", color: "var(--accent)", text, t: new Date() });
   renderHistory();
@@ -869,6 +951,15 @@ function onDisconnected() {
 async function openSettings() {
   const sel = $("cfgSlot");
   if (!sel.options.length) for (let i = 0; i < 8; i++) sel.add(new Option("Slot " + (i + 1), i));
+  $("cfgName").value = ident.name;
+  sel.value = Math.max(0, ident.slot);
+  $("cfgNet").value = ident.net;
+  $("cfgPwr").value = 20;
+  $("netOn").checked = !!netCfg.on;
+  $("netHost").value = netCfg.host || "";
+  $("netUser").value = netCfg.user || "";
+  $("netPass").value = netCfg.pass || "";
+  $("netKey").value = netCfg.key || "";
   if (cfgChr) {
     try {
       const v = await cfgChr.readValue();
@@ -884,20 +975,32 @@ async function openSettings() {
 }
 
 async function saveSettings() {
-  if (!cfgChr) { toast("Connect the unit first"); return; }
   const name = $("cfgName").value.replace(/[^\x20-\x7e]/g, "").slice(0, 12);
-  const b = new Uint8Array(15);
-  b[0] = Math.max(0, Math.min(255, parseInt($("cfgNet").value) || 0));
-  b[1] = parseInt($("cfgSlot").value) || 0;
-  b[2] = Math.max(2, Math.min(20, parseInt($("cfgPwr").value) || 20));
-  for (let i = 0; i < name.length; i++) b[3 + i] = name.charCodeAt(i);
-  try {
-    await cfgChr.writeValueWithResponse(b);
+  const netId = Math.max(0, Math.min(255, parseInt($("cfgNet").value) || 0));
+  const slot = parseInt($("cfgSlot").value) || 0;
+  const identChanged = netId !== ident.net || slot !== ident.slot;
+  ident = { name, slot, net: netId };
+  netCfg = { on: $("netOn").checked, host: $("netHost").value.trim(), user: $("netUser").value.trim(),
+             pass: $("netPass").value, key: $("netKey").value };
+  try { localStorage.setItem("ident", JSON.stringify(ident)); localStorage.setItem("netcfg", JSON.stringify(netCfg)); } catch (e) {}
+  let unitSaved = false;
+  if (cfgChr) {
+    const b = new Uint8Array(15);
+    b[0] = netId;
+    b[1] = slot;
+    b[2] = Math.max(2, Math.min(20, parseInt($("cfgPwr").value) || 20));
+    for (let i = 0; i < name.length; i++) b[3 + i] = name.charCodeAt(i);
+    try { await cfgChr.writeValueWithResponse(b); unitSaved = true; } catch (e) { toast("Save to unit failed: " + e.message); }
+    if (unitSaved && status) { status.slot = slot; status.net = netId; }   // the unit confirms within a second
+  }
+  if (unitSaved || identChanged) {
+    units.forEach(u => { u.marker?.remove(); u.line?.remove(); });
     units.clear();
-    map.eachLayer(l => { if (l instanceof L.Marker || l instanceof L.Polyline) l.remove(); });
+    window.meMarker?.remove();
     window.meMarker = null;
-    toast("Saved");
-  } catch (e) { toast("Save failed: " + e.message); }
+  }
+  netStart();
+  toast(unitSaved ? "Saved to unit and phone" : "Saved on this phone");
 }
 
 async function keepAwake() {
@@ -906,9 +1009,167 @@ async function keepAwake() {
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && (dev || demo)) keepAwake(); });
 
+// ---------------------------------------------------------------- internet link (MQTT relay, end-to-end encrypted)
+//
+// Every phone joins one relay topic derived from the group ID and convoy password, and sends
+// AES-GCM encrypted JSON. Once a second it sends its own position plus any cars it hears over
+// LoRa; messages and the waypoint go both ways too. Receivers keep the newest fix per car.
+
+let netCfg = { on: false };
+try { Object.assign(netCfg, JSON.parse(localStorage.getItem("netcfg") || "{}")); } catch (e) {}
+const net = { client: null, key: null, topic: null, state: "off", lastBridge: 0, lastWpt: 0 };
+
+const b64 = (u8) => btoa(String.fromCharCode(...u8));
+const hex = (buf) => [...new Uint8Array(buf)].map(x => x.toString(16).padStart(2, "0")).join("");
+
+async function netKeys(pass, group) {
+  const enc = new TextEncoder();
+  const base = await crypto.subtle.importKey("raw", enc.encode(pass), "PBKDF2", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: enc.encode("convoy-tracker/" + group), iterations: 100000, hash: "SHA-256" },
+    base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+  // The topic name gives nothing away about the password.
+  const topic = "convoy/" + hex(await crypto.subtle.digest("SHA-256", enc.encode("topic/" + group + "/" + pass))).slice(0, 24);
+  return { key, topic };
+}
+
+function netStop() {
+  if (net.client) { net.client.removeAllListeners(); net.client.end(true); }
+  net.client = null;
+  net.key = null;
+  net.state = "off";
+}
+
+async function netStart() {
+  netStop();
+  if (!netCfg.on || !netCfg.host || !netCfg.key || demo) { render(); return; }
+  if (typeof mqtt === "undefined" || !window.crypto?.subtle) { net.state = "nolib"; render(); return; }
+  net.state = "connecting";
+  render();
+  const group = groupId();
+  const { key, topic } = await netKeys(netCfg.key, group);
+  if (!netCfg.on) return;
+  net.key = key;
+  net.topic = topic;
+  const url = netCfg.host.includes("://") ? netCfg.host : `wss://${netCfg.host}:8884/mqtt`;
+  const c = mqtt.connect(url, {
+    username: netCfg.user || undefined, password: netCfg.pass || undefined,
+    clientId: "ct-" + Math.random().toString(36).slice(2, 10), clean: true,
+    reconnectPeriod: 5000, connectTimeout: 10000, keepalive: 30,
+  });
+  net.client = c;
+  c.on("connect", () => {
+    net.state = "online";
+    c.subscribe(topic, { qos: 0 });
+    net.lastWpt = 0;   // share our waypoint straight away
+    render();
+  });
+  c.on("message", (t, payload) => { if (t === topic) netReceive(payload); });
+  c.on("reconnect", () => { if (net.state !== "failed") net.state = "connecting"; render(); });
+  c.on("offline", () => { net.state = "offline"; render(); });
+  c.on("error", (e) => {
+    // Wrong username/password: stop retrying until settings change.
+    if (/auth|not authorized|bad user/i.test(e?.message || "")) { net.state = "failed"; c.end(true); }
+    render();
+  });
+}
+
+async function netPublish(obj) {
+  if (net.state !== "online" || !net.key || !net.client) return;
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new TextEncoder().encode(JSON.stringify(obj));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, net.key, data));
+  const out = new Uint8Array(12 + ct.length);
+  out.set(iv);
+  out.set(ct, 12);
+  net.client.publish(net.topic, out, { qos: 0 });
+}
+
+async function netReceive(payload) {
+  if (!net.key || payload.length < 29) return;
+  let obj;
+  try {
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: payload.slice(0, 12) }, net.key, payload.slice(12));
+    obj = JSON.parse(new TextDecoder().decode(plain));
+  } catch (e) { return; }   // not ours, or the wrong convoy password
+  const mine = selfSlot();
+  if (obj.t === "p" && Array.isArray(obj.c)) {
+    // When it was sent, as opposed to when each fix was taken: a parked car is still "heard now".
+    const heard = performance.now() / 1000 - Math.max(0, Date.now() - Math.min(obj.at || 0, Date.now())) / 1000;
+    for (const c of obj.c) netCar(c, obj.f, mine, heard);
+  } else if (obj.t === "m" && typeof obj.x === "string" && obj.s >= 0 && obj.s < 8 && obj.s !== mine) {
+    deliverMessage(obj.s, cleanText(obj.x), true);
+  } else if (obj.t === "w") {
+    netWaypoint(obj);
+  }
+}
+
+// A car's position from the internet. Kept only if it's newer than what we have.
+function netCar(c, from, mine, heard) {
+  if (!(c.s >= 0 && c.s < 8) || c.s === mine || typeof c.la !== "number" || typeof c.lo !== "number") return;
+  const nowS = performance.now() / 1000, ts = Math.min(c.ts || 0, Date.now());
+  const u = getUnit(c.s);
+  if (c.n && !u.nameFromUnit) u.name = String(c.n).slice(0, 12);
+  u.heardAt = Math.max(u.heardAt ?? -1e9, heard);
+  if (u.fixEpoch && ts <= u.fixEpoch + 100) return;
+  u.src = "net";
+  u.netVia = from !== c.s && from >= 0 && from < 8 ? from : null;
+  u.fixEpoch = ts;
+  u.fix = true;
+  u.lat = c.la;
+  u.lon = c.lo;
+  u.speed = c.sp || 0;
+  u.heading = c.h || 0;
+  u.batt = c.b ?? 255;
+  u.phoneBatt = c.pb ?? 255;
+  u.alert = !!c.a;
+  u.relayed = false;
+  u.fixAt = nowS - (Date.now() - ts) / 1000;
+  const last = u.trail[u.trail.length - 1];
+  if (!last || last.lat !== u.lat || last.lon !== u.lon) u.trail.push({ lat: u.lat, lon: u.lon, t: nowS });
+}
+
+function netWaypoint(o) {
+  const w = { known: true, active: !!o.a, origin: o.o & 7, lat: +o.la || 0, lon: +o.lo || 0,
+              label: cleanText(String(o.l || "")).slice(0, 18), nv: o.nv | 0 };
+  const newer = !wpt.known || w.nv > (wpt.nv || 0) || (w.nv === (wpt.nv || 0) && w.origin > wpt.origin && !sameSpot(w, wpt));
+  if (!newer) return;
+  setWaypoint({ ...wpt, ...w });
+  // Hand it to our unit so cars on LoRa only get it too.
+  if (unitWpt && !sameSpot(w, unitWpt)) writeUnitWaypoint(w);
+}
+
+function netPublishWaypoint() {
+  if (!wpt.known) return;
+  net.lastWpt = Date.now();
+  netPublish({ t: "w", o: wpt.origin, nv: wpt.nv || 0, a: wpt.active ? 1 : 0,
+               la: +(+wpt.lat || 0).toFixed(6), lo: +(+wpt.lon || 0).toFixed(6), l: wpt.label || "" });
+}
+
+// Once a second: our own position, and every few seconds the cars we hear on LoRa.
+function netTick() {
+  if (net.state !== "online") return;
+  const mine = selfSlot(), t = Date.now(), cars = [];
+  if (me && me.ts && mine >= 0 && !demo) {
+    cars.push({ s: mine, n: selfName(), la: +me.lat.toFixed(6), lo: +me.lon.toFixed(6), sp: +(me.speed || 0).toFixed(1),
+                h: Math.round(me.heading || 0), b: status?.batt ?? 255, pb: phoneBatt, a: alertOn ? 1 : 0, ts: me.ts });
+  }
+  if (t - net.lastBridge > 3000) {
+    net.lastBridge = t;
+    for (const u of units.values()) {
+      if (u.slot === mine || u.src !== "lora" || !u.fix || !u.fixEpoch || t - u.fixEpoch > 10000) continue;
+      cars.push({ s: u.slot, n: u.name, la: +u.lat.toFixed(6), lo: +u.lon.toFixed(6), sp: +(u.speed || 0).toFixed(1),
+                  h: Math.round(u.heading || 0), b: u.batt, pb: u.phoneBatt, a: u.alert ? 1 : 0, ts: u.fixEpoch });
+    }
+  }
+  if (cars.length) netPublish({ t: "p", f: mine, at: t, c: cars });
+  if (wpt.known && t - net.lastWpt > 30000) netPublishWaypoint();
+}
+
 // ---------------------------------------------------------------- demo: a simulated convoy
 
 function startDemo() {
+  netStop();
   units.clear();
   status = { slot: 0, net: 42, synced: false, conflict: false, alert: false, radioOk: true, gps: false,
              batt: 91, ref: 255, pwr: 20, heard: 4, tx: 0 };
@@ -980,6 +1241,7 @@ function stopDemo() {
   units.clear();
   window.meMarker?.remove();
   window.meMarker = null;
+  netStart();
 }
 
 // ---------------------------------------------------------------- wire up
@@ -1027,6 +1289,8 @@ if (navigator.getBattery) navigator.getBattery().then(b => {
 
 startGps();
 setInterval(render, 250);
+setInterval(netTick, 1000);
+netStart();
 if (new URLSearchParams(location.search).has("demo")) startDemo();
 </script>
 </body>
