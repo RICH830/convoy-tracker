@@ -476,13 +476,20 @@ new ResizeObserver(() => map.invalidateSize()).observe($("map"));
 
 function sosFor(slot) { return slot >= 0 && sosList.some(x => x.on && x.slot === slot); }
 
+// "Bob Smith" -> "BS", "Dave" -> "Da". Shown in the dots instead of name labels, which overlap.
+function initials(name) {
+  const w = String(name || "?").trim().split(/\s+/).filter(Boolean);
+  if (w.length >= 2) return (w[0][0] + w[1][0]).toUpperCase();
+  const n = w[0] || "?";
+  return n[0].toUpperCase() + (n[1] || "").toLowerCase();
+}
+
 function markerHtml(u, label) {
-  if (sosFor(u.slot)) return `<div class="tp sos-mk"><div class="c">SOS</div><div class="lbl">${esc(label)}</div></div>`;
+  if (sosFor(u.slot)) return `<div class="tp sos-mk"><div class="c">SOS</div></div>`;
   const cls = ["mk", u.lost || u.stale ? "lost" : "", u.alert ? "alert" : ""].join(" ");
   // Arrows are drawn on screen, so add the map's own rotation.
   const arrow = u.moving ? `<div class="arrow" style="transform:rotate(${Math.round(u.heading + mapBearing)}deg)"></div>` : "";
-  return `<div class="${cls}">${arrow}<div class="c" style="background:${u.color}">${u.text}</div>` +
-         `<div class="lbl">${esc(label)}</div></div>`;
+  return `<div class="${cls}">${arrow}<div class="c" style="background:${u.color}">${esc(label === "You" ? "Me" : initials(label))}</div></div>`;
 }
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
 
@@ -666,7 +673,7 @@ function render() {
     u.shown = p;
     u.dist = myRef() ? distM(myRef(), p) : null;
 
-    placeMarker(u, p, tacMode() ? tacPersonHtml(u) : markerHtml(u, u.name), 0);
+    placeMarker(u, p, tacMode() ? tacPersonHtml(u) : markerHtml(u, u.name), 0, () => personPopup(u));
     const pts = u.trail.map(t => [t.lat, t.lon]).concat([[p.lat, p.lon]]);
     if (!u.line) u.line = L.polyline(pts, { color: u.color, weight: 4, opacity: .55 }).addTo(map);
     else u.line.setLatLngs(pts);
@@ -682,7 +689,7 @@ function render() {
     const mine = { marker: window.meMarker, html: meState.html, color: mySlot >= 0 ? COLORS[mySlot] : "#555", text: "Me", lost: false, alert: alertOn,
                    moving: me.speed > 1.5, heading: me.heading || 0 };
     placeMarker(mine, me, tacMode() ? tacPersonHtml({ ...mine, name: "You", team: tac.team, trole: tac.trole, status: tac.status, lost: false })
-                                     : markerHtml(mine, "You"), 1000);
+                                     : markerHtml(mine, "You"), 1000, () => personPopup(null, true));
     window.meMarker = mine.marker;
     meState.marker = mine.marker; meState.html = mine.html;
   }
@@ -701,11 +708,55 @@ function render() {
 const meState = { marker: null, html: "" };
 
 // Only rebuild a marker's DOM when its content changes.
-function placeMarker(o, p, html, z) {
+// popup: optional function giving the card shown when the marker is tapped; kept up to date while open.
+function placeMarker(o, p, html, z, popup) {
   const icon = () => L.divIcon({ className: "", html, iconSize: [34, 34], iconAnchor: [17, 17] });
-  if (!o.marker) { o.marker = L.marker([p.lat, p.lon], { icon: icon(), zIndexOffset: z }).addTo(map); o.html = html; return; }
+  o.popupFn = popup;
+  if (!o.marker) {
+    o.marker = L.marker([p.lat, p.lon], { icon: icon(), zIndexOffset: z }).addTo(map);
+    o.html = html;
+    if (popup) {
+      o.marker.bindPopup("", { autoPan: true, autoPanPadding: [16, 16], maxWidth: 260 });
+      o.marker.on("popupopen", () => { o.popHtml = o.popupFn(); o.marker.setPopupContent(o.popHtml); });
+    }
+    return;
+  }
   o.marker.setLatLng([p.lat, p.lon]);
   if (o.html !== html) { o.marker.setIcon(icon()); o.html = html; }
+  if (popup && o.marker.isPopupOpen()) {
+    const c = popup();
+    if (c !== o.popHtml) { o.popHtml = c; o.marker.setPopupContent(c); }
+  }
+}
+
+const COMPASS16 = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
+const pct = (v) => v != null && v !== 255 && v >= 0 ? v + "%" : null;
+
+// The card for a person: name, speed, heading and phone battery, plus whatever else we know.
+function personPopup(u, isMe) {
+  const now = performance.now() / 1000, rows = [];
+  const speed = isMe ? me?.speed : u.speed, heading = isMe ? me?.heading : u.heading;
+  const moving = speed > 1.5;
+  let head = `<b>${esc(isMe ? "You" + (selfName() ? " (" + selfName() + ")" : "") : u.name)}</b>`;
+  if (tacMode()) {
+    const team = TEAMS[(isMe ? tac.team : u.team) ?? 0] || TEAMS[0], r = ROLES[isMe ? tac.trole : u.trole] || ROLES.member;
+    const st = STATUSES[isMe ? tac.status : u.status];
+    head += `<br>${esc(r.name)} · ${esc(team.name)} team` + (st ? ` · <span style="color:${st.c}">● ${st.name}</span>` : "");
+  }
+  rows.push(["Speed", speed != null ? `${Math.round(speed * 2.23694)} mph (${Math.round(speed * 3.6)} km/h)` : "unknown"]);
+  rows.push(["Heading", moving && heading != null ? `${fmtBrg(heading)} ${COMPASS16[Math.round(heading / 22.5) % 16]}` : "stationary"]);
+  rows.push(["Phone battery", pct(isMe ? phoneBatt : u.phoneBatt) || "unknown"]);
+  const ub = pct(isMe ? status?.batt : u.batt);
+  if (ub) rows.push(["Unit battery", ub]);
+  if (!isMe) {
+    const r = myRef();
+    if (r && u.shown) rows.push(["From you", `${tacMode() ? fmtKm(distM(r, u.shown)) : fmtDist(distM(r, u.shown))} · ${fmtBrg(bearing(r, u.shown))}`]);
+    if (u.heardAt != null) rows.push(["Last heard", fmtAgo(now - u.heardAt) + (u.src === "net" ? " · 🌐" : " · 📡")]);
+  }
+  const pos = isMe ? me : u.shown;
+  if (tacMode() && pos) rows.push(["Grid", `<span class="g">${esc(fmtGrid(pos.lat, pos.lon))}</span>`]);
+  return head + `<table style="margin-top:4px;border-collapse:collapse;font-size:13px">` +
+    rows.map(([k, v]) => `<tr><td style="color:#777;padding-right:8px;white-space:nowrap">${k}</td><td>${v}</td></tr>`).join("") + `</table>`;
 }
 
 function fitAll(others) {
@@ -740,7 +791,12 @@ function showSosAndMe(sos) {
   map.setView(map.unproject(pa.add(pb).divideBy(2), z0), zoom, { animate: true });
 }
 
+let popupOpen = false;
+map.on("popupopen", () => { popupOpen = true; });
+map.on("popupclose", () => { popupOpen = false; });
+
 function updateView(others) {
+  if (popupOpen) return;   // leave the map still while a card is being read
   // An SOS keeps the map centred on that person until someone moves the map or taps Follow me / Fit all.
   if (sosFollowId) {
     const x = sosList.find(s => s.id === sosFollowId && s.on);
@@ -876,18 +932,22 @@ try { homeId = localStorage.getItem("homeId") || ""; } catch (e) {}
 if (!homeId) { homeId = Math.random().toString(36).slice(2, 10); try { localStorage.setItem("homeId", homeId); } catch (e) {} }
 const ownHome = { marker: null, html: "" };
 
-function homeHtml(name) {
-  return `<div class="mk"><div class="c" style="background:#455a64;font-size:16px">🏠</div><div class="lbl">${esc(name)}</div></div>`;
+function homeHtml() {
+  return `<div class="mk"><div class="c" style="background:#455a64;font-size:16px">🏠</div></div>`;
+}
+function homePopup(name, h) {
+  const r = role() === "home" && h === homePos() ? null : myRef();
+  return `<b>🏠 ${esc(name)}</b><br>Home base` + (r ? `<br>${fmtDist(distM(r, h))} · ${fmtBrg(bearing(r, h))} from you` : "");
 }
 
 function renderHomes() {
   const now = performance.now() / 1000;
   for (const [id, h] of homes) {
     if (now - h.seenAt > HOME_FORGET_S) { h.marker?.remove(); homes.delete(id); continue; }
-    placeMarker(h, h, homeHtml(h.name), 200);
+    placeMarker(h, h, homeHtml(), 200, () => homePopup(h.name, h));
   }
   const hp = role() === "home" ? homePos() : null;
-  if (hp) placeMarker(ownHome, hp, homeHtml((ident.name || "Home") + " (you)"), 200);
+  if (hp) placeMarker(ownHome, hp, homeHtml(), 200, () => homePopup((ident.name || "Home") + " (you)", hp));
   else if (ownHome.marker) { ownHome.marker.remove(); ownHome.marker = null; ownHome.html = ""; }
 }
 
@@ -1726,12 +1786,11 @@ function setMode(m) {
 
 function tacPersonHtml(u) {
   const team = TEAMS[u.team ?? 0] || TEAMS[0], r = ROLES[u.trole] || ROLES.member, st = STATUSES[u.status];
-  if (sosFor(u.slot)) return `<div class="tp sos-mk"><div class="c">SOS</div><div class="lbl">${esc(u.name)}</div></div>`;
-  const sos = false;
+  if (sosFor(u.slot)) return `<div class="tp sos-mk"><div class="c">SOS</div></div>`;
   const arrow = u.moving ? `<div class="arrow" style="transform:rotate(${Math.round(u.heading + mapBearing)}deg)"></div>` : "";
-  return `<div class="tp ${u.lost || u.stale ? "lost" : ""} ${sos ? "sos-mk" : ""}">${arrow}` +
-         `<div class="c" style="background:${team.c}">${r.l || (u.slot >= 0 ? u.slot + 1 : "")}</div>` +
-         (st ? `<div class="st" style="background:${st.c}"></div>` : "") + `<div class="lbl">${esc(u.name)}</div></div>`;
+  return `<div class="tp ${u.lost || u.stale ? "lost" : ""}">${arrow}` +
+         `<div class="c" style="background:${team.c}">${esc(u.name === "You" ? "Me" : initials(u.name))}</div>` +
+         (st ? `<div class="st" style="background:${st.c}"></div>` : "") + `</div>`;
 }
 
 function renderTacList(others) {
@@ -2017,7 +2076,8 @@ function renderSos() {
   for (const x of live) {
     if (x.lat == null || ownMarker(x)) continue;
     const o = sosLayers.get(x.id) || { marker: null, html: "" };
-    placeMarker(o, x, `<div class="tp sos-mk"><div class="c">SOS</div><div class="lbl">${esc(x.name)}</div></div>`, 2000);
+    placeMarker(o, x, `<div class="tp sos-mk"><div class="c">SOS</div></div>`, 2000,
+                () => `<b>🆘 SOS: ${esc(x.name)}</b><br><span class="g">${esc(fmtGrid(x.lat, x.lon))}</span>`);
     sosLayers.set(x.id, o);
   }
   const bar = $("sosBar"), r = myRef();
