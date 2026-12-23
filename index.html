@@ -622,7 +622,7 @@ function groupId() { return status ? status.net : ident.net; }
 function setHeadingUp(on) {
   headingUp = on;
   try { localStorage.setItem("headingUp", on ? "1" : "0"); } catch (e) {}
-  if (on && !follow) setFollow(true);
+  if (on && !follow && !sosFollowId) setFollow(true);   // during an SOS keep showing it
   toast(on ? "Map turns with your direction of travel" : "North up");
   render();
 }
@@ -717,14 +717,35 @@ function fitAll(others) {
   if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: 15 });
 }
 
-let sosFollowId = null;   // the SOS everyone's map is centred on
+let sosFollowId = null;   // the SOS everyone's map is keeping in view
+let sosFitAt = 0;
+
+// Keep both you and the person sending the SOS on screen, zooming as needed.
+function showSosAndMe(sos) {
+  const r = myRef();
+  if (!r) { map.panTo([sos.lat, sos.lon], { animate: true, duration: .4 }); return; }
+  const size = map.getSize(), pad = 70;
+  const inView = (p) => { const q = map.latLngToContainerPoint([p.lat, p.lon]);
+    return q.x > pad && q.x < size.x - pad && q.y > pad && q.y < size.y - pad; };
+  const t = performance.now();
+  // Refit when either of you is near the edge, and every few seconds so it zooms back in as you close in.
+  if (inView(r) && inView(sos) && t - sosFitAt < 4000) return;
+  sosFitAt = t;
+  // Like fitBounds, but allowing for the map being turned (heading up).
+  const z0 = map.getZoom(), pa = map.project([r.lat, r.lon], z0), pb = map.project([sos.lat, sos.lon], z0);
+  const th = mapBearing * Math.PI / 180, dx = pb.x - pa.x, dy = pb.y - pa.y;
+  const w = Math.abs(dx * Math.cos(th) - dy * Math.sin(th)), h = Math.abs(dx * Math.sin(th) + dy * Math.cos(th));
+  const room = pad + 20;
+  const zoom = Math.min(17, Math.floor(z0 + Math.log2(Math.min((size.x - 2 * room) / Math.max(w, 1), (size.y - 2 * room) / Math.max(h, 1)))));
+  map.setView(map.unproject(pa.add(pb).divideBy(2), z0), zoom, { animate: true });
+}
 
 function updateView(others) {
   // An SOS keeps the map centred on that person until someone moves the map or taps Follow me / Fit all.
   if (sosFollowId) {
     const x = sosList.find(s => s.id === sosFollowId && s.on);
     const live = x && (x.slot >= 0 && units.get(x.slot)?.shown || (x.lat != null ? x : null));
-    if (live) { map.panTo([live.lat, live.lon], { animate: true, duration: .4 }); return; }
+    if (live) { showSosAndMe(live); return; }
     if (!x) sosFollowId = null;   // cancelled
   }
   if (role() !== "car") {
@@ -1943,8 +1964,9 @@ function receiveSos(o) {
     x.acked = false;
     showSosPop(x);
     sosFollowId = x.id;
+    sosFitAt = 0;
     if (follow) setFollow(false, true);
-    if (x.lat != null) map.setView([x.lat, x.lon], Math.max(map.getZoom(), 15));
+    if (x.lat != null) showSosAndMe(x);
   }
 }
 
@@ -2006,7 +2028,7 @@ function renderSos() {
 }
 $("sosBar").onclick = () => {
   const x = sosList.find(s => s.on && s.lat != null);
-  if (x) { sosFollowId = x.id; setFollow(false, true); map.setView([x.lat, x.lon], Math.max(map.getZoom(), 15)); }
+  if (x) { sosFollowId = x.id; sosFitAt = 0; setFollow(false, true); showSosAndMe(x); }
 };
 $("btnSos").onclick = () => {
   if (sosOn) { if (confirm("Cancel your SOS?")) setSos(false); return; }
