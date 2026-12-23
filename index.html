@@ -2176,64 +2176,159 @@ $("modeSel").onchange = () => setMode($("modeSel").value);
 
 // ---------------------------------------------------------------- demo: a simulated convoy
 
-function startDemo() {
+// ---------- a more lifelike demo: a convoy driving a real loop of roads around Cambridge
+//
+// The route comes from the free OSRM route planner (OpenStreetMap roads, with typical speeds per
+// stretch of road). Each car drives it with its own pace, stops at junctions and lights, gets
+// caught in slow traffic, keeps a safe gap to the car in front, and speeds up a little to catch
+// up when it falls behind. Radio range is simulated too: far-off cars come through relayed, or
+// go missing until they close up.
+
+const DEMO_STOPS = [[0.1218, 52.2053], [0.0990, 52.2370], [0.1560, 52.2440], [0.2000, 52.2150],
+                    [0.1780, 52.1880], [0.1160, 52.1780], [0.1218, 52.2053]];
+const DEMO_RANGE_M = 1200;   // simulated LoRa range between cars (short, so the demo shows relaying and drop-outs)
+
+async function demoRoute() {
+  try {
+    const url = "https://router.project-osrm.org/route/v1/driving/" + DEMO_STOPS.map(p => p.join(",")).join(";") +
+                "?overview=full&geometries=geojson&annotations=speed,distance";
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 7000);
+    const r = await fetch(url, { signal: ctl.signal });
+    clearTimeout(to);
+    const j = await r.json();
+    const coords = j.routes[0].geometry.coordinates;
+    const speeds = j.routes[0].legs.flatMap(l => l.annotation.speed);
+    if (coords.length < 10 || speeds.length !== coords.length - 1) throw new Error("bad route");
+    return buildRoute(coords.map(([lon, lat]) => ({ lat, lon })), speeds);
+  } catch (e) {
+    // Offline or the route planner is busy: a circle with town and fast stretches.
+    const c = { lat: 52.205, lon: 0.119 }, R = 2200, pts = [], sp = [];
+    for (let i = 0; i <= 180; i++) {
+      const a = i / 180 * 2 * Math.PI;
+      pts.push({ lat: c.lat + R * Math.cos(a) / 111320, lon: c.lon + R * Math.sin(a) / (111320 * Math.cos(c.lat * Math.PI / 180)) });
+      if (i) sp.push(Math.floor(i / 45) % 2 ? 26 : 12);
+    }
+    return buildRoute(pts, sp);
+  }
+}
+
+function buildRoute(pts, speeds) {
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1], pts[i]));
+  // Smooth the typical speeds a little so cars don't lurch between short stretches.
+  const sm = speeds.map((v, i) => { let a = 0, n = 0; for (let k = Math.max(0, i - 2); k <= Math.min(speeds.length - 1, i + 2); k++) { a += speeds[k]; n++; } return Math.max(5, a / n); });
+  return { pts, cum, speeds: sm, len: cum[cum.length - 1] };
+}
+
+function routeAt(rt, s) {
+  s = ((s % rt.len) + rt.len) % rt.len;
+  let lo = 0, hi = rt.cum.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (rt.cum[m] <= s) lo = m; else hi = m; }
+  const a = rt.pts[lo], b = rt.pts[lo + 1] || a, f = (s - rt.cum[lo]) / Math.max(0.01, rt.cum[lo + 1] - rt.cum[lo] || 1);
+  return { lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + (b.lon - a.lon) * f, heading: bearing(a, b), limit: rt.speeds[Math.min(lo, rt.speeds.length - 1)] };
+}
+
+async function startDemo() {
   netStop();
   units.clear();
-  status = { slot: 0, net: 42, synced: false, conflict: false, alert: false, radioOk: true, gps: false,
-             batt: 91, ref: 255, pwr: 20, heard: 4, tx: 0 };
-  // A loop of road around a fixed point; each car follows ~250-600 m behind the one in front.
-  const centre = { lat: 52.205, lon: 0.119 }, R = 2200;
-  const names = ["You", "Dave", "Sarah", "Mo", "Priya"];
-  const gaps = [0, 300, 650, 900, 2600];
-  let s = 0;
+  status = { slot: 0, net: 42, synced: true, conflict: false, alert: false, radioOk: true, gps: false,
+             batt: 91, ref: 1, pwr: 20, heard: 4, tx: 0 };
+  toast("Demo: loading a route…");
+  const rt = await demoRoute();
+  // Front to back. "You" are second; gaps of a few hundred metres to start with.
+  const cars = [
+    { slot: 1, name: "Dave", s: 1100, pace: 1.00, batt: 88, pb: 51 },
+    { slot: 0, name: "You", s: 800, pace: 1.03, batt: 91, pb: 76 },
+    { slot: 2, name: "Sarah", s: 520, pace: 0.97, batt: 64, pb: 80 },
+    { slot: 3, name: "Mo Khan", s: 260, pace: 1.05, batt: 23, pb: 12 },
+    { slot: 4, name: "Priya", s: 0, pace: 0.94, batt: 75, pb: 99 },
+  ].map(c => ({ ...c, v: 0, stopUntil: 0, slowUntil: 0, nextEvent: c.s + 200 + Math.random() * 400, alertUntil: 0 }));
+  const DT = 0.25;
+  let tick = 0, simT = 0;
+
   demo = setInterval(() => {
-    s += 31.3 * 0.25;  // 70 mph, ticking every 250 ms
-    const t0 = performance.now() / 1000;
-    names.forEach((nm, i) => {
-      const along = s - gaps[i];
-      const ang = along / R;
-      const p = { lat: centre.lat + (R * Math.cos(ang)) / 111320,
-                  lon: centre.lon + (R * Math.sin(ang)) / (111320 * Math.cos(centre.lat * Math.PI / 180)) };
-      const heading = (ang * 180 / Math.PI + 90) % 360;
-      if (i === 0) { me = { lat: p.lat, lon: p.lon, speed: 31.3, heading, acc: 4 }; return; }
-      // Car 4 drops in and out of range; car 2 is relayed.
-      const outOfRange = i === 4 && Math.floor(t0 / 20) % 2 === 1;
-      if (outOfRange) return;
+    tick++;
+    simT += DT;
+    for (let i = 0; i < cars.length; i++) {
+      const c = cars[i], here = routeAt(rt, c.s);
+      let target = here.limit * c.pace;
+      // Junctions and lights in town, slow traffic on faster roads.
+      if (c.s >= c.nextEvent) {
+        if (here.limit < 15 && Math.random() < 0.45) c.stopUntil = simT + 6 + Math.random() * 30;
+        else if (Math.random() < 0.12) c.slowUntil = simT + 15 + Math.random() * 45;
+        c.nextEvent = c.s + (here.limit < 15 ? 250 + Math.random() * 500 : 900 + Math.random() * 1800);
+      }
+      if (simT < c.stopUntil) target = 0;
+      else if (simT < c.slowUntil) target = Math.min(target, 3 + Math.random() * 4);
+      if (i === 0) {
+        // The lead eases off when the convoy is strung out.
+        if (c.s - cars[cars.length - 1].s > 2500) target *= 0.8;
+      } else {
+        const ahead = cars[i - 1], gap = ahead.s - c.s - 8;
+        if (gap > 350 + 2 * c.v && simT >= c.stopUntil) target *= 1.12;   // catching up
+        const safe = 10 + 1.6 * c.v;
+        if (gap < safe) target = Math.min(target, Math.max(0, (gap - 8) / 1.6));
+      }
+      c.v += Math.max(-4 * DT, Math.min(2 * DT, target - c.v));   // 2 m/s² away, 4 m/s² braking
+      c.v = Math.max(0, c.v);
+      c.s += c.v * DT;
+      c.pos = routeAt(rt, c.s);
+    }
+
+    const mine = cars.find(c => c.slot === 0);
+    me = { lat: mine.pos.lat, lon: mine.pos.lon, speed: mine.v, heading: mine.pos.heading, acc: 4, ts: Date.now() };
+
+    // Each car reports about once a second, if the radio can reach us directly or through another car.
+    for (const c of cars) {
+      if (c.slot === 0 || (tick + c.slot) % 4) continue;
+      const d = distM(me, c.pos);
+      let via = 255, flags = 0x08;
+      if (d > DEMO_RANGE_M) {
+        const relay = cars.find(o => o !== c && o.slot !== 0 && distM(o.pos, c.pos) < DEMO_RANGE_M && distM(o.pos, me) < DEMO_RANGE_M);
+        if (!relay) continue;   // out of range: they'll go grey, then LOST
+        via = relay.slot;
+        flags |= 0x40;
+      }
+      if (simT < c.alertUntil) flags |= 0x10;
+      if (tick % 400 === 0) c.pb = Math.max(1, c.pb - 1);
       const dv = new DataView(new ArrayBuffer(20));
       dv.setUint8(0, 1);
-      dv.setUint8(1, i | 0x08 | (i === 3 && Math.floor(t0 / 30) % 3 === 2 ? 0x10 : 0) | (i === 2 ? 0x40 : 0));
-      dv.setInt32(2, Math.round(p.lat * 1e7), true);
-      dv.setInt32(6, Math.round(p.lon * 1e7), true);
-      dv.setUint16(10, 3130, true);
-      dv.setUint8(12, Math.round(heading * 256 / 360) & 255);
-      dv.setUint8(13, [0, 88, 64, 23, 75][i]);
-      dv.setUint8(14, [0, 51, 80, 12, 99][i]);
-      dv.setInt8(15, [0, -71, -96, -84, -112][i]);
+      dv.setUint8(1, c.slot | flags);
+      dv.setInt32(2, Math.round(c.pos.lat * 1e7), true);
+      dv.setInt32(6, Math.round(c.pos.lon * 1e7), true);
+      dv.setUint16(10, Math.round(c.v * 100), true);
+      dv.setUint8(12, Math.round(c.pos.heading * 256 / 360) & 255);
+      dv.setUint8(13, c.batt);
+      dv.setUint8(14, c.pb);
+      dv.setInt8(15, Math.max(-125, Math.round(-55 - 28 * Math.log10(Math.max(50, d) / 50))));
       dv.setInt8(16, 7);
       dv.setUint8(17, 0);
       dv.setUint8(18, 2);
-      dv.setUint8(19, i === 2 ? 1 : 255);
-      if (Math.random() < 0.25) onRecord(dv);   // ~1 update/s per car, like the radio
-    });
-    names.forEach((nm, i) => {
-      if (!i) return;
-      const dv = new DataView(new ArrayBuffer(14));
-      dv.setUint8(0, 2); dv.setUint8(1, i);
-      for (let k = 0; k < nm.length; k++) dv.setUint8(2 + k, nm.charCodeAt(k));
+      dv.setUint8(19, via);
       onRecord(dv);
-    });
-  }, 250);
-  map.setView([centre.lat, centre.lon], 14);
-  toast("Demo: 5 cars at 70 mph");
-  const demoMsgs = [[2, "Fuel stop"], [3, "Take next exit"], [1, "Lost you - wait"], [4, "All good"]];
+    }
+    if (tick % 20 === 1) for (const c of cars) {
+      if (!c.slot) continue;
+      const dv = new DataView(new ArrayBuffer(14));
+      dv.setUint8(0, 2); dv.setUint8(1, c.slot);
+      for (let k = 0; k < Math.min(12, c.name.length); k++) dv.setUint8(2 + k, c.name.charCodeAt(k));
+      onRecord(dv);
+    }
+  }, DT * 1000);
+
+  const startAt = routeAt(rt, cars[1].s);
+  map.setView([startAt.lat, startAt.lon], 15);
+  window.demoCars = cars;   // handy when checking the simulation
+  toast("Demo: 5 cars on a loop around Cambridge");
+  // Now and then someone needs to stop, or sends a message.
+  demoTimers.push(setInterval(() => { const c = cars[1 + Math.floor(Math.random() * 4)]; if (c.slot) c.alertUntil = simT + 20; }, 75000));
+  const demoMsgs = [[2, "Fuel stop"], [3, "Take next exit"], [4, "Lost you - wait"], [1, "All good"]];
   let k = 0;
-  demoTimers.push(setInterval(() => { const [slot, t] = demoMsgs[k++ % demoMsgs.length]; receiveMessage(slot, t); }, 30000));
+  demoTimers.push(setInterval(() => { const [slot, t] = demoMsgs[k++ % demoMsgs.length]; receiveMessage(slot, t); }, 45000));
   demoTimers.push(setTimeout(() => receiveMessage(2, "Fuel stop at next services"), 8000));
   demoTimers.push(setTimeout(() => {
-    const ang = (s + 2500) / R;   // ~1.5 miles ahead of you on the loop
-    setWaypoint({ known: true, active: true, origin: 1, version: 1, label: "Services",
-                  lat: centre.lat + (R * Math.cos(ang)) / 111320,
-                  lon: centre.lon + (R * Math.sin(ang)) / (111320 * Math.cos(centre.lat * Math.PI / 180)) });
+    const w = routeAt(rt, cars[1].s + 3000);   // a couple of miles up the road
+    setWaypoint({ known: true, active: true, origin: 1, version: 1, label: "Services", lat: w.lat, lon: w.lon });
   }, 3000));
 }
 
