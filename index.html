@@ -204,6 +204,15 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
 .mapbtns button { width: 46px; height: 46px; min-height: 0; padding: 0; border-radius: 50%; font-size: 20px;
   box-shadow: var(--shadow); display: grid; place-items: center; }
 .mapbtns button.off { border: 3px solid var(--accent); }
+/* Tags at the map edge pointing to people who are off screen */
+#edges { position: absolute; inset: 0; z-index: 700; pointer-events: none; overflow: hidden; }
+.edge { position: absolute; transform: translate(-50%, -50%); display: flex; align-items: center; gap: 4px;
+  pointer-events: auto; cursor: pointer; background: rgba(0,0,0,.8); color: #fff; border: 2px solid var(--c);
+  border-radius: 14px; padding: 2px 8px 2px 4px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.edge .ar { width: 18px; height: 18px; border-radius: 50%; background: var(--c); display: grid; place-items: center; flex: none; }
+.edge .ar::before { content: ""; border: 5px solid transparent; border-left: 8px solid #fff; margin-left: 4px; }
+.edge.lost { opacity: .55; }
+.edge.sos { animation: sosflash 1s infinite; }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
@@ -238,6 +247,7 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
 <div id="banner"></div>
 <div id="map"><div id="placeHint">Tap the map to drop the pin</div>
   <div id="xhair" class="tac-only"></div>
+  <div id="edges"></div>
   <div id="gridBar" class="tac-only">
     <button id="btnGrid" title="Grid reference at the crosshair. Tap to copy.">—</button>
     <button id="btnGridFmt" title="Change grid format">MGRS</button>
@@ -460,11 +470,14 @@ function applyPanels() {
 $("btnMenuTgl").onclick = () => { hideMenu = !hideMenu; applyPanels(); };
 $("btnListTgl").onclick = () => { hideList = !hideList; applyPanels(); };
 applyPanels();
-map.on("dragstart", () => { if (follow) setFollow(false); });
+map.on("dragstart", () => { sosFollowId = null; if (follow) setFollow(false, true); });
 // The list below the map changes height as cars appear; keep Leaflet's size in step.
 new ResizeObserver(() => map.invalidateSize()).observe($("map"));
 
+function sosFor(slot) { return slot >= 0 && sosList.some(x => x.on && x.slot === slot); }
+
 function markerHtml(u, label) {
+  if (sosFor(u.slot)) return `<div class="tp sos-mk"><div class="c">SOS</div><div class="lbl">${esc(label)}</div></div>`;
   const cls = ["mk", u.lost || u.stale ? "lost" : "", u.alert ? "alert" : ""].join(" ");
   // Arrows are drawn on screen, so add the map's own rotation.
   const arrow = u.moving ? `<div class="arrow" style="transform:rotate(${Math.round(u.heading + mapBearing)}deg)"></div>` : "";
@@ -679,6 +692,7 @@ function render() {
   updateView(others);
   renderList(others);
   renderStatus(others);
+  renderEdges();
   const banner = $("banner");
   banner.style.display = alerts.length ? "block" : "none";
   banner.textContent = alerts.length ? "⚠ " + alerts.join(", ") + (alerts.length > 1 ? " need" : " needs") + " to stop" : "";
@@ -703,7 +717,16 @@ function fitAll(others) {
   if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.25), { maxZoom: 15 });
 }
 
+let sosFollowId = null;   // the SOS everyone's map is centred on
+
 function updateView(others) {
+  // An SOS keeps the map centred on that person until someone moves the map or taps Follow me / Fit all.
+  if (sosFollowId) {
+    const x = sosList.find(s => s.id === sosFollowId && s.on);
+    const live = x && (x.slot >= 0 && units.get(x.slot)?.shown || (x.lat != null ? x : null));
+    if (live) { map.panTo([live.lat, live.lon], { animate: true, duration: .4 }); return; }
+    if (!x) sosFollowId = null;   // cancelled
+  }
   if (role() !== "car") {
     // Keep the whole convoy in view, re-fitting every 10 s, until someone moves the map.
     const t = performance.now();
@@ -730,6 +753,58 @@ function updateView(others) {
     window.fitPending = false;
   }
 }
+
+// ---------------------------------------------------------------- off-screen people
+//
+// For anyone outside the visible map, a tag on the edge where the line from the map centre to
+// them leaves the screen, with an arrow pointing at them, their name and distance. Tap to go there.
+
+const edgeTags = new Map();   // key -> element
+
+function renderEdges() {
+  const box = $("edges"), size = map.getSize(), w = size.x, h = size.y;
+  if (!w || !h) return;
+  const cx = w / 2, cy = h / 2, inset = 6, ref = myRef(), seen = new Set();
+  // Keep clear of the grid readout and the map credits along the bottom.
+  const bottom = tacMode() ? 66 : 24;
+  const items = [];
+  for (const u of units.values()) {
+    if (u.slot === selfSlot() || !u.shown || !u.fix || sosFor(u.slot)) continue;   // an SOS gets its own red tag
+    const col = tacMode() ? (TEAMS[u.team ?? 0] || TEAMS[0]).c : u.color;
+    items.push({ key: "u" + u.slot, name: u.name, lat: u.shown.lat, lon: u.shown.lon, col, lost: u.lost || u.stale });
+  }
+  for (const x of sosList) if (x.on && x.lat != null) items.push({ key: "s" + x.id, name: "SOS " + x.name, lat: x.lat, lon: x.lon, col: "#c62828", sos: true });
+  for (const it of items) {
+    const pt = map.latLngToContainerPoint([it.lat, it.lon]);
+    if (pt.x >= -12 && pt.x <= w + 12 && pt.y >= -12 && pt.y <= h + 12) continue;   // on screen (or its marker is): no tag
+    // Where the ray from the centre towards them meets the screen edge.
+    const dx = pt.x - cx, dy = pt.y - cy;
+    const k = Math.min(dx ? (dx > 0 ? w - cx - inset : inset - cx) / dx : Infinity, dy ? (dy > 0 ? h - cy - bottom : inset - cy) / dy : Infinity);
+    const d = ref ? distM(ref, it) : distM({ lat: map.getCenter().lat, lon: map.getCenter().lng }, it);
+    const label = `${it.name} · ${tacMode() ? fmtKm(d) : fmtDist(d)}`;
+    let el = edgeTags.get(it.key);
+    if (!el) {
+      el = document.createElement("div");
+      el.innerHTML = `<div class="ar"></div><span></span>`;
+      el.onclick = () => { sosFollowId = null; setFollow(false, true); map.panTo([+el.dataset.lat, +el.dataset.lon]); };
+      box.appendChild(el);
+      edgeTags.set(it.key, el);
+    }
+    seen.add(it.key);
+    el.className = "edge" + (it.lost ? " lost" : "") + (it.sos ? " sos" : "");
+    el.style.setProperty("--c", it.col);
+    el.dataset.lat = it.lat;
+    el.dataset.lon = it.lon;
+    el.querySelector(".ar").style.transform = `rotate(${Math.atan2(dy, dx) * 180 / Math.PI}deg)`;
+    if (el.lastChild.textContent !== label) el.lastChild.textContent = label;
+    // Keep the whole tag on screen.
+    const tw = el.offsetWidth || 80, th = el.offsetHeight || 22;
+    el.style.left = Math.min(w - tw / 2 - inset, Math.max(tw / 2 + inset, cx + dx * k)) + "px";
+    el.style.top = Math.min(h - th / 2 - bottom, Math.max(th / 2 + inset, cy + dy * k)) + "px";
+  }
+  for (const [key, el] of edgeTags) if (!seen.has(key)) { el.remove(); edgeTags.delete(key); }
+}
+map.on("move zoom rotate", () => { try { renderEdges(); } catch (e) {} });   // may fire before everything is set up
 
 function renderList(others) {
   const list = $("list");
@@ -859,10 +934,12 @@ function renderAlertBtn() {
   b.textContent = alertOn ? "Cancel stop" : "Need stop";
 }
 
-function setFollow(on) {
+// keepView: stop following without zooming out to fit everyone (dragging, jumping to someone).
+function setFollow(on, keepView) {
   follow = on;
+  if (on) sosFollowId = null;
   $("btnView").textContent = role() !== "car" ? (on ? "Free move" : "Auto-fit") : on ? "Fit all" : "Follow me";
-  if (!on) window.fitPending = true;
+  if (!on && !keepView) window.fitPending = true;
   render();
 }
 
@@ -1628,7 +1705,8 @@ function setMode(m) {
 
 function tacPersonHtml(u) {
   const team = TEAMS[u.team ?? 0] || TEAMS[0], r = ROLES[u.trole] || ROLES.member, st = STATUSES[u.status];
-  const sos = sosList.some(x => x.on && x.slot === u.slot && u.slot >= 0);
+  if (sosFor(u.slot)) return `<div class="tp sos-mk"><div class="c">SOS</div><div class="lbl">${esc(u.name)}</div></div>`;
+  const sos = false;
   const arrow = u.moving ? `<div class="arrow" style="transform:rotate(${Math.round(u.heading + mapBearing)}deg)"></div>` : "";
   return `<div class="tp ${u.lost || u.stale ? "lost" : ""} ${sos ? "sos-mk" : ""}">${arrow}` +
          `<div class="c" style="background:${team.c}">${r.l || (u.slot >= 0 ? u.slot + 1 : "")}</div>` +
@@ -1861,7 +1939,13 @@ function receiveSos(o) {
   if (!x) { x = { id: o.id }; sosList.push(x); }
   Object.assign(x, { slot: typeof o.s === "number" ? o.s : -1, name, on: true, seenAt: performance.now() / 1000,
                      lat: typeof o.la === "number" ? o.la : x.lat, lon: typeof o.lo === "number" ? o.lo : x.lon });
-  if (isNew) { x.acked = false; showSosPop(x); }
+  if (isNew) {
+    x.acked = false;
+    showSosPop(x);
+    sosFollowId = x.id;
+    if (follow) setFollow(false, true);
+    if (x.lat != null) map.setView([x.lat, x.lon], Math.max(map.getZoom(), 15));
+  }
 }
 
 let sosShowing = null, sosSpeakTimer = null;
@@ -1906,9 +1990,10 @@ function renderSos() {
   const now = performance.now() / 1000;
   for (const x of sosList) if (x.on && now - x.seenAt > SOS_FORGET_S) x.on = false;   // went silent
   const live = sosList.filter(x => x.on);
-  for (const [id, o] of sosLayers) if (!live.some(x => x.id === id && x.lat != null)) { o.marker.remove(); sosLayers.delete(id); }
+  const ownMarker = (x) => x.slot >= 0 && units.get(x.slot)?.marker;   // their person marker already flashes SOS
+  for (const [id, o] of sosLayers) if (!live.some(x => x.id === id && x.lat != null && !ownMarker(x))) { o.marker.remove(); sosLayers.delete(id); }
   for (const x of live) {
-    if (x.lat == null) continue;
+    if (x.lat == null || ownMarker(x)) continue;
     const o = sosLayers.get(x.id) || { marker: null, html: "" };
     placeMarker(o, x, `<div class="tp sos-mk"><div class="c">SOS</div><div class="lbl">${esc(x.name)}</div></div>`, 2000);
     sosLayers.set(x.id, o);
@@ -1921,7 +2006,7 @@ function renderSos() {
 }
 $("sosBar").onclick = () => {
   const x = sosList.find(s => s.on && s.lat != null);
-  if (x) { setFollow(false); map.setView([x.lat, x.lon], Math.max(map.getZoom(), 15)); }
+  if (x) { sosFollowId = x.id; setFollow(false, true); map.setView([x.lat, x.lon], Math.max(map.getZoom(), 15)); }
 };
 $("btnSos").onclick = () => {
   if (sosOn) { if (confirm("Cancel your SOS?")) setSos(false); return; }
