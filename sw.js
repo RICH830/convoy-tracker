@@ -1,7 +1,7 @@
 // Convoy Tracker offline support.
 // - The app page: fresh from the network when there is signal, otherwise the saved copy.
 // - Its libraries: saved on first use.
-// - Vector map tiles, fonts and icons: saved as they are viewed or downloaded with "Offline map",
+// - Vector map tiles, fonts, icons and elevation: saved as they are viewed or downloaded with "Offline map",
 //   and served from the phone when there is no signal.
 
 const APP = "app-v1", TILES = "tiles-v1";
@@ -40,4 +40,5 @@ self.addEventListener("fetch", (e) => {
   else if (url.hostname === "tiles.openfreemap.org" && /\/styles\/|\/planet$/.test(url.pathname)) e.respondWith(networkFirst(req, TILES));
   else if (url.hostname === "tiles.openfreemap.org") e.respondWith(cacheFirst(req, TILES));
   else if (url.hostname === "cdn.jsdelivr.net") e.respondWith(cacheFirst(req, APP));
+  else if (url.hostname === "elevation-tiles-prod.s3.amazonaws.com") e.respondWith(cacheFirst(req, TILES));
 });

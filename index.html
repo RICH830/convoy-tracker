@@ -276,6 +276,12 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
 .ghost .c { border-style: dashed !important; box-shadow: 0 0 0 3px rgba(255,255,255,.7), 0 1px 6px rgba(0,0,0,.6); }
 #offBar { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; margin-top: 10px; }
 #offBar div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+/* line of sight */
+#losChart { width: 100%; height: auto; margin-top: 8px; background: var(--bg); border-radius: 10px; }
+#losResult { font-size: 17px; font-weight: 700; margin: 4px 0 0; }
+.losrow { display: flex; gap: 10px; margin-top: 6px; }
+.losrow label { flex: 1; margin: 0; }
+.losrow input { width: 100%; }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
@@ -392,6 +398,23 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     <button id="btnWptShow">Show on map</button>
     <button id="btnWptCancel">Cancel</button>
     <button class="primary" id="btnWptSend">Send to convoy</button>
+  </div>
+</dialog>
+
+<dialog id="dlgLos">
+  <h2>⛰ Line of sight</h2>
+  <p id="losResult"></p>
+  <p class="hint" id="losInfo" style="margin-top:2px"></p>
+  <svg id="losChart" viewBox="0 0 320 140" role="img" aria-label="Terrain profile between the two points"></svg>
+  <div class="losrow">
+    <label>Eye height at start (m)<input id="losHa" type="number" min="0" max="500" value="2"></label>
+    <label>Height at end (m)<input id="losHb" type="number" min="0" max="500" value="2"></label>
+  </div>
+  <p class="hint">Ground only: buildings and trees aren't included. 30 m elevation data, which rounds off sharp tops, so for a
+    hilltop view tap right on the summit. Allows for the Earth's curve.</p>
+  <div class="row">
+    <button id="btnLosAgain" style="margin-right:auto">New check</button>
+    <button class="primary" id="btnLosClose">Close</button>
   </div>
 </dialog>
 
@@ -2264,7 +2287,8 @@ function renderTacList(others) {
 function updateGrid() {
   if (!tacMode()) return;
   const c = map.getCenter();
-  $("btnGrid").textContent = fmtGrid(c.lat, c.lng);
+  const h = gridElev && distM(gridElev, { lat: c.lat, lon: c.lng }) < 15 ? ` · ${Math.round(gridElev.h)} m` : "";
+  $("btnGrid").textContent = fmtGrid(c.lat, c.lng) + h;
   $("btnGridFmt").textContent = { mgrs: "MGRS", os: "OS grid", ll: "Lat/Lon" }[gridFmt];
 }
 map.on("move", updateGrid);
@@ -2276,7 +2300,8 @@ $("btnGridFmt").onclick = () => {
 };
 $("btnGrid").onclick = async () => {
   const t = $("btnGrid").textContent;
-  try { await navigator.clipboard.writeText(t); toast("Copied " + t); } catch (e) { toast(t); }
+  const g = t.split(" · ")[0];
+  try { await navigator.clipboard.writeText(g); toast("Copied " + g); } catch (e) { toast(g); }
 };
 
 // ---------- range & bearing
@@ -3050,7 +3075,8 @@ function openOffline() {
 }
 $("btnOffGo").onclick = async () => {
   const tmpl = map._ml.getSource("openmaptiles").tiles[0];
-  const urls = [...offExtras(), ...tilesForView().map(([z, x, y]) => tmpl.replace("{z}", z).replace("{x}", x).replace("{y}", y))];
+  const urls = [...offExtras(), ...tilesForView().map(([z, x, y]) => tmpl.replace("{z}", z).replace("{x}", x).replace("{y}", y)),
+                ...tilesForView().filter(([z]) => z === DEM_Z).map(([z, x, y]) => DEM_URL.replace("{z}", z).replace("{x}", x).replace("{y}", y))];
   try { await navigator.storage.persist?.(); } catch (e) {}
   const cache = await caches.open("tiles-v1");
   offRun = { done: 0, failed: 0, stop: false };
@@ -3085,7 +3111,133 @@ $("btnOffClear").onclick = async () => {
   toast("Offline maps cleared");
   offStatus();
 };
-function startLos() { toast("Line of sight: coming next"); }
+// ---------- elevation and line of sight
+//
+// Heights come from the free Terrarium elevation tiles on AWS (about 30 m data, read at zoom 13): each pixel's
+// colour encodes the height, so we read them straight from the images. They're cached for offline use.
+
+const DEM_Z = 13, DEM_URL = "https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png";
+const EARTH_R = 6371000, REFRACTION_K = 4 / 3;   // standard atmosphere: radio and sight bend a little round the curve
+const demTiles = new Map();
+
+function demTile(x, y) {
+  const key = x + "/" + y;
+  if (!demTiles.has(key)) demTiles.set(key, (async () => {
+    try {
+      const r = await fetch(DEM_URL.replace("{z}", DEM_Z).replace("{x}", x).replace("{y}", y));
+      if (!r.ok) return null;
+      const bmp = await createImageBitmap(await r.blob());
+      const c = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(256, 256) : Object.assign(document.createElement("canvas"), { width: 256, height: 256 });
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(bmp, 0, 0);
+      return g.getImageData(0, 0, 256, 256).data;
+    } catch (e) { demTiles.delete(key); return null; }
+  })());
+  return demTiles.get(key);
+}
+
+// Ground height in metres at a point (null if the data can't be had).
+async function elevationAt(lat, lon) {
+  const n = 2 ** DEM_Z, fx = (lon + 180) / 360 * n, r = lat * Math.PI / 180;
+  const fy = (1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * n;
+  const tx = Math.floor(fx), ty = Math.floor(fy), d = await demTile(tx, ty);
+  if (!d) return null;
+  const px = Math.min(254.999, Math.max(0, (fx - tx) * 256 - 0.5)), py = Math.min(254.999, Math.max(0, (fy - ty) * 256 - 0.5));
+  const x0 = Math.floor(px), y0 = Math.floor(py), ax = px - x0, ay = py - y0;
+  const h = (x, y) => { const i = (y * 256 + x) * 4; return d[i] * 256 + d[i + 1] + d[i + 2] / 256 - 32768; };
+  return (h(x0, y0) * (1 - ax) + h(x0 + 1, y0) * ax) * (1 - ay) + (h(x0, y0 + 1) * (1 - ax) + h(x0 + 1, y0 + 1) * ax) * ay;
+}
+
+// Height at the crosshair, shown in the grid readout.
+let gridElev = null, gridElevTimer = null;
+map.on("move", () => {
+  clearTimeout(gridElevTimer);
+  if (!tacMode()) return;
+  gridElevTimer = setTimeout(async () => {
+    const c = map.getCenter(), h = await elevationAt(c.lat, c.lng);
+    gridElev = h == null ? null : { lat: c.lat, lon: c.lng, h };
+    updateGrid();
+  }, 400);
+});
+
+const los = { on: false, a: null, layers: [], last: null };
+function losClear() { los.layers.forEach(l => l.remove()); los.layers = []; }
+function startLos() {
+  if (drw.kind) endDraw();
+  rb.on = false; $("btnRb").classList.remove("on"); rbClear();
+  losClear();
+  los.on = true;
+  los.a = null;
+  setFollow(false, true);
+  toast("Line of sight: tap the first point (where you'd stand)");
+}
+function losClick(ll) {
+  if (!los.a) {
+    los.a = ll;
+    los.layers.push(L.circleMarker(ll, { radius: 7, color: "#43a047", weight: 3 }).addTo(map));
+    toast("Now tap the point you want to see");
+    return;
+  }
+  const a = los.a, b = ll;
+  los.on = false;
+  los.layers.push(L.circleMarker(b, { radius: 7, color: "#43a047", weight: 3 }).addTo(map));
+  runLos(a, b);
+}
+
+async function runLos(a, b) {
+  los.last = { a, b };
+  $("losResult").textContent = "Working it out…";
+  $("losInfo").textContent = "";
+  $("losChart").innerHTML = "";
+  if (!$("dlgLos").open) $("dlgLos").showModal();
+  const A = { lat: a.lat, lon: a.lng ?? a.lon }, B = { lat: b.lat, lon: b.lng ?? b.lon };
+  const D = distM(A, B), N = Math.max(20, Math.min(300, Math.round(D / 30)));
+  const pts = Array.from({ length: N + 1 }, (_, i) => ({ f: i / N, lat: A.lat + (B.lat - A.lat) * i / N, lon: A.lon + (B.lon - A.lon) * i / N }));
+  const hs = await Promise.all(pts.map(q => elevationAt(q.lat, q.lon)));
+  if (hs.some(h => h == null)) { $("losResult").textContent = "Couldn't get height data for this line (no signal, and not saved for offline)."; return; }
+  const ha = Math.max(0, +$("losHa").value || 0), hb = Math.max(0, +$("losHb").value || 0);
+  const eyeA = hs[0] + ha, eyeB = hs[N] + hb, Re = EARTH_R * REFRACTION_K;
+  // Ground raised by the Earth's curve relative to the straight sight line, and the line itself.
+  const ground = pts.map((q, i) => hs[i] + (q.f * D) * ((1 - q.f) * D) / (2 * Re));
+  const sight = pts.map(q => eyeA + (eyeB - eyeA) * q.f);
+  let firstBlock = -1, worst = 0, worstAt = -1;
+  // Skip the ground right at each end: with 30 m data that's the hill you stand on or are looking at.
+  const skip = Math.max(60, D * 0.01) / D * N;
+  for (let i = 1; i < N; i++) {
+    if (i < skip || i > N - skip) continue; const over = ground[i] - sight[i]; if (over > 0 && firstBlock < 0) firstBlock = i; if (over > worst) { worst = over; worstAt = i; } }
+  const clear = firstBlock < 0;
+  $("losResult").innerHTML = clear ? `✅ Clear line of sight` :
+    `⛔ Blocked ${fmtLen(pts[firstBlock].f * D)} from the start<span style="font-weight:400;font-size:14px"> · ground up to ${Math.round(worst)} m above the line at ${fmtLen(pts[worstAt].f * D)}</span>`;
+  $("losInfo").textContent = `${fmtLen(D)} · ${fmtBrg(bearing(A, B))} · start ${Math.round(hs[0])} m, end ${Math.round(hs[N])} m above sea level` +
+    (clear ? ` · closest clearance ${Math.round(Math.min(...sight.slice(1, -1).map((v, i) => v - ground[i + 1])))} m` : "");
+  drawLosChart(pts, ground, sight, firstBlock, D);
+  // On the map: green while clear, red from the first blockage.
+  los.layers.filter(l => l instanceof Object && l._isLosLine).forEach(l => l.remove());
+  const toLL = (q) => [q.lat, q.lon];
+  const seg1 = L.polyline((clear ? pts : pts.slice(0, firstBlock + 1)).map(toLL), { color: "#43a047", weight: 4 }).addTo(map);
+  seg1._isLosLine = true;
+  los.layers.push(seg1);
+  if (!clear) { const seg2 = L.polyline(pts.slice(firstBlock).map(toLL), { color: "#e53935", weight: 4, dashArray: "6 6" }).addTo(map); seg2._isLosLine = true; los.layers.push(seg2); }
+}
+
+function drawLosChart(pts, ground, sight, firstBlock, D) {
+  const W = 320, H = 140, pad = 22;
+  const lo = Math.min(...ground, ...sight), hi = Math.max(...ground, ...sight), span = Math.max(10, hi - lo);
+  const x = (f) => pad + f * (W - 2 * pad), y = (v) => H - pad - (v - lo) / span * (H - 2 * pad);
+  const terr = `M${x(0)},${H - pad} ` + pts.map((q, i) => `L${x(q.f).toFixed(1)},${y(ground[i]).toFixed(1)}`).join(" ") + ` L${x(1)},${H - pad} Z`;
+  const line = (from, to, col, dash) => `<polyline fill="none" stroke="${col}" stroke-width="2.5" ${dash ? 'stroke-dasharray="5 4"' : ""}
+    points="${pts.slice(from, to + 1).map((q, i) => `${x(q.f).toFixed(1)},${y(sight[from + i]).toFixed(1)}`).join(" ")}"/>`;
+  const N = pts.length - 1;
+  $("losChart").innerHTML = `<path d="${terr}" fill="#8d6e63" fill-opacity=".55" stroke="#6d4c41" stroke-width="1"/>` +
+    (firstBlock < 0 ? line(0, N, "#2e7d32") : line(0, firstBlock, "#2e7d32") + line(firstBlock, N, "#c62828", true)) +
+    `<circle cx="${x(0)}" cy="${y(sight[0])}" r="4" fill="#2e7d32"/><circle cx="${x(1)}" cy="${y(sight[N])}" r="4" fill="${firstBlock < 0 ? "#2e7d32" : "#c62828"}"/>` +
+    `<text x="${pad}" y="13" font-size="10" fill="currentColor">${Math.round(hi)} m</text>` +
+    `<text x="${pad}" y="${H - 6}" font-size="10" fill="currentColor">${Math.round(lo)} m · 0</text>` +
+    `<text x="${W - pad}" y="${H - 6}" font-size="10" text-anchor="end" fill="currentColor">${fmtLen(D)}</text>`;
+}
+for (const id of ["losHa", "losHb"]) $(id).onchange = () => { if (los.last) runLos(los.last.a, los.last.b); };
+$("btnLosAgain").onclick = () => { $("dlgLos").close(); startLos(); };
+$("btnLosClose").onclick = () => { $("dlgLos").close(); losClear(); };
 
 // ---------- incoming tactical data, and the once-a-second jobs
 
@@ -3368,6 +3520,7 @@ $("btnWpt").onclick = () => {
 };
 map.on("click", (e) => {
   if (drw.kind) drawClick(e.latlng);
+  else if (los.on) losClick(e.latlng);
   else if (rb.on) rbClick(e.latlng);
   else if (placing) openWaypoint(e.latlng);
   else { const d = drawingAt(e.latlng); if (d) openDrawCard(d, e.latlng); }
