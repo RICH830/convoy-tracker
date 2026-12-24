@@ -138,6 +138,14 @@ body.placing #placeHint { display: block; }
   font-size: 11px; font-weight: 700; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0 5px; }
 .compass.on { border-color: var(--accent); }
 dialog { max-height: calc(100dvh - 32px); overflow-y: auto; }
+#setTabs { display: flex; gap: 4px; margin: 4px 0 6px; border-bottom: 1px solid var(--line); }
+#setTabs button { flex: 1; min-height: 40px; padding: 4px 2px; border: none; border-bottom: 3px solid transparent; border-radius: 0;
+  background: none; font-size: 14px; color: var(--muted); }
+#setTabs button.on { color: var(--accent); border-bottom-color: var(--accent); font-weight: 700; }
+.stab { display: none; }
+.stab.on { display: block; }
+.stab h3.first { border-top: none; padding-top: 0; margin-top: 10px; }
+button.wide { display: block; width: 100%; margin-top: 8px; text-align: left; }
 dialog h3 { margin: 18px 0 2px; font-size: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
 /* ---------- tactical mode ---------- */
 body:not(.tac) .tac-only, body.tac .convoy-only { display: none !important; }
@@ -329,7 +337,7 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
   <button id="btnView" title="Switch between following you and showing everyone">Fit all</button>
   <button id="btnAlert" class="convoy-only" title="Tell the convoy you need to stop">Need stop</button>
   <button id="btnMsg" title="Chat with the convoy">💬 Chat<span id="msgCount" hidden></span></button>
-  <select id="moreSel" class="moresel" aria-label="More tools">
+  <select id="moreSel" class="moresel tac-only" aria-label="More tools">
     <option value="">⋯ More</option>
     <option value="draw:line" class="drawopt">✏️ Draw a line</option>
     <option value="draw:area" class="drawopt">⬠ Draw an area</option>
@@ -530,6 +538,10 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
 <dialog id="dlg">
   <form method="dialog" id="cfgForm">
     <h2>Settings</h2>
+    <div class="tabs" id="setTabs" role="tablist">
+      <button type="button" data-t="me" class="on">👤 You</button><button type="button" data-t="map">🗺 Map</button><button type="button" data-t="net">🌐 Internet</button><button type="button" data-t="tac">🎯 Tactical</button>
+    </div>
+    <div class="stab on" data-tab="me">
     <label for="cfgRole">This device is…</label>
     <select id="cfgRole">
       <option value="car">A car in the convoy</option>
@@ -549,17 +561,25 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     </div>
     <p class="hint">Saved on the unit and on this phone. With no unit, they set who you are on the internet link.
       Changing the group ID clears the list of heard cars.</p>
-    <h3>🗺 Show on map</h3>
+    </div>
+    <div class="stab" data-tab="map">
+    <h3 class="first">Show on map</h3>
     <label class="check"><input type="checkbox" id="showFuel"> ⛽ Fuel stations</label>
     <label class="check"><input type="checkbox" id="showCams"> 📷 Speed cameras (warns you when one is ahead; shows how far through an average-speed zone you are)</label>
     <p class="hint" style="margin-top:2px">These change straight away. Speed cameras come from OpenStreetMap, so some may be missing;
       they're saved on the phone as you look round, for use with no signal.</p>
-    <h3>🎯 Tactical mode</h3>
+    <h3>Before you go</h3>
+    <button type="button" class="wide" id="setOffline">⬇ Save the map for use with no signal</button>
+    <button type="button" class="wide" id="setTracks">⏱ Tracks &amp; replay (where everyone has been)</button>
+    </div>
+    <div class="stab" data-tab="tac">
+    <p class="hint" style="margin-top:0">How you appear to others in 🎯 Tactical mode.</p>
     <label for="cfgTeam">Team colour</label>
     <select id="cfgTeam"></select>
     <label for="cfgTRole">Role</label>
     <select id="cfgTRole"></select>
-    <h3>🌐 Internet link (optional)</h3>
+    </div>
+    <div class="stab" data-tab="net">
     <p class="hint">Shares the convoy over mobile data as well as LoRa. Every phone needs the same relay details and convoy password.</p>
     <label class="check"><input type="checkbox" id="netOn"> Use mobile data when available</label>
     <label for="netHost">Relay address</label>
@@ -570,6 +590,7 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     <input id="netPass" type="password" autocomplete="off">
     <label for="netKey">Convoy password (scrambles your data so only the convoy can read it)</label>
     <input id="netKey" type="password" autocomplete="off">
+    </div>
     <div class="row">
       <button type="button" id="btnDemo">Demo mode</button>
       <button value="cancel">Cancel</button>
@@ -1478,6 +1499,15 @@ function updateMoreMenu() {
     .map(o => o.cloneNode(true)));
   sel.value = "";
 }
+
+// Settings tabs.
+function setTab(t) {
+  document.querySelectorAll("#setTabs button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  document.querySelectorAll("#dlg .stab").forEach(d => d.classList.toggle("on", d.dataset.tab === t));
+}
+$("setTabs").onclick = (e) => { const t = e.target.closest("button")?.dataset.t; if (t) setTab(t); };
+$("setOffline").onclick = () => { $("dlg").close(); openOffline(); };
+$("setTracks").onclick = () => { $("dlg").close(); openTracks(); };
 
 // Show only the buttons that make sense for this device.
 function applyRole() {
