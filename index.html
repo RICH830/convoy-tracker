@@ -816,9 +816,27 @@ function applyLayer() {
       }
       ml.setLayoutProperty("base-" + k, "visibility", layerName === k ? "visible" : "none");
     }
-    // The topo map has its own names printed on it, so hide the road map's.
-    for (const l of style.layers) if (l.type === "symbol") ml.setLayoutProperty(l.id, "visibility", LAYERS[layerName]?.names === false ? "none" : "visible");
+    // The topo map has its own names printed on it, so hide the road map's. Bus stops, shops and other
+    // points of interest are always hidden: they crowd out the road names.
+    for (const l of style.layers) if (l.type === "symbol")
+      ml.setLayoutProperty(l.id, "visibility", LAYERS[layerName]?.names === false || l["source-layer"] === "poi" ? "none" : "visible");
+    tuneRoadNames();
   });
+}
+// Road names: show them from further out, a little bigger, with a strong outline so they read at a glance.
+let roadNamesTuned = false;
+function tuneRoadNames() {
+  if (roadNamesTuned) return;
+  roadNamesTuned = true;
+  const ml = map._ml, from = { "highway-name-major": 11, "highway-name-minor": 13.5, "highway-name-path": 15 };
+  for (const [id, z] of Object.entries(from)) {
+    if (!ml.getLayer(id)) continue;
+    ml.setLayerZoomRange(id, z, 24);
+    ml.setLayoutProperty(id, "text-size", ["interpolate", ["linear"], ["zoom"], 11, 11, 14, 13.5, 17, 16, 19, 18]);
+    ml.setPaintProperty(id, "text-color", "#1d1d1d");
+    ml.setPaintProperty(id, "text-halo-color", "rgba(255,255,255,0.95)");
+    ml.setPaintProperty(id, "text-halo-width", 2);
+  }
 }
 applyLayer();
 function setLayer(name) {
