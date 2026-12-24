@@ -199,6 +199,21 @@ body.nav #navBar { display: flex; }
 #navBar .eta { font-size: 13px; opacity: .9; margin-top: 3px; }
 #navBar .btns { display: flex; flex-direction: column; gap: 6px; }
 #navBar button { background: rgba(255,255,255,.16); color: #fff; border: 1px solid rgba(255,255,255,.4); min-height: 34px; padding: 3px 10px; }
+#avgBar { display: none; background: #311b4f; color: #fff; padding: 8px 12px; gap: 12px; align-items: center; }
+body.avgz #avgBar { display: flex; }
+#avgBar .sign { width: 46px; height: 46px; flex: none; border-radius: 50%; background: #fff; border: 5px solid #e53935; color: #111;
+  font-size: 19px; font-weight: 900; display: grid; place-items: center; box-sizing: border-box; }
+#avgBar .mid { flex: 1; min-width: 0; }
+#avgBar .top { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; }
+#avgBar .top .left { font-weight: 800; white-space: nowrap; }
+#avgBar .prog { position: relative; height: 10px; border-radius: 5px; background: rgba(255,255,255,.22); margin: 9px 6px 4px; }
+#avgBar .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; background: #ba68c8; }
+#avgBar .car { position: absolute; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border-radius: 50%; background: #fff;
+  border: 3px solid #8e24aa; box-sizing: border-box; }
+#avgBar .avg { text-align: center; min-width: 58px; padding: 3px 6px; border-radius: 10px; background: #2e7d32; }
+#avgBar.over .avg { background: #c62828; }
+#avgBar .v { font-size: 24px; font-weight: 900; line-height: 1; }
+#avgBar .l { font-size: 11px; opacity: .9; }
 #navOffer { display: none; background: #e8f5e9; color: #1b5e20; padding: 8px 12px; gap: 8px; align-items: center; font-weight: 600; }
 #navOffer span { flex: 1; }
 #navOffer button { min-height: 34px; padding: 3px 10px; }
@@ -323,7 +338,7 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     <option value="draw:route" class="drawopt">🧭 Plan a route</option>
     <option value="tracks">⏱ Tracks &amp; replay</option>
     <option value="offline">⬇ Offline map</option>
-    <option value="los">⛰ Line of sight</option>
+    <option value="los" class="tacopt">⛰ Line of sight</option>
   </select>
   <button id="btnNav" class="convoy-only" title="Turn-by-turn directions">🧭 Go</button>
   <button id="btnWpt" class="convoy-only" title="Drop a waypoint for the convoy">📍 Pin</button>
@@ -349,6 +364,11 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
   <svg class="ar" viewBox="0 0 52 52" aria-hidden="true"></svg>
   <div class="mid"><div class="dist"></div><div class="ins"></div><div class="eta"></div></div>
   <div class="btns"><button id="navMute" aria-label="Voice on or off">🔊</button><button id="navEnd">End</button></div>
+</div>
+<div id="avgBar">
+  <div class="sign">?</div>
+  <div class="mid"><div class="top"><b>Average speed zone</b><span class="left"></span></div><div class="prog"><div class="fill"></div><div class="car"></div></div></div>
+  <div class="avg"><div class="v">–</div><div class="l">avg mph</div></div>
 </div>
 <div id="map"><div id="placeHint">Tap the map to drop the pin</div>
   <div id="trkPanel">
@@ -531,7 +551,7 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
       Changing the group ID clears the list of heard cars.</p>
     <h3>🗺 Show on map</h3>
     <label class="check"><input type="checkbox" id="showFuel"> ⛽ Fuel stations</label>
-    <label class="check"><input type="checkbox" id="showCams"> 📷 Speed cameras (warns you when one is ahead)</label>
+    <label class="check"><input type="checkbox" id="showCams"> 📷 Speed cameras (warns you when one is ahead; shows how far through an average-speed zone you are)</label>
     <p class="hint" style="margin-top:2px">These change straight away. Speed cameras come from OpenStreetMap, so some may be missing;
       they're saved on the phone as you look round, for use with no signal.</p>
     <h3>🎯 Tactical mode</h3>
@@ -1449,6 +1469,16 @@ function setHomeHere(latlng) {
   render();
 }
 
+// The ⋯ More menu: drawing tools and line of sight are for Tactical mode (and not for viewers). The options
+// are taken out rather than hidden, as some phones' menus show hidden options anyway.
+const MORE_OPTS = [...$("moreSel").options].map(o => o.cloneNode(true));
+function updateMoreMenu() {
+  const sel = $("moreSel"), tac = tacMode(), viewer = role() === "viewer";
+  sel.replaceChildren(...MORE_OPTS.filter(o => !((o.classList.contains("drawopt") || o.classList.contains("tacopt")) && (!tac || (viewer && o.classList.contains("drawopt")))))
+    .map(o => o.cloneNode(true)));
+  sel.value = "";
+}
+
 // Show only the buttons that make sense for this device.
 function applyRole() {
   const r = role();
@@ -1457,7 +1487,7 @@ function applyRole() {
   $("btnWpt").style.display = r === "car" ? "" : "none";
   if (r !== "car" && placing) setPlacing(false);
   for (const id of ["btnMk"]) $(id).style.display = r === "viewer" ? "none" : "";
-  document.querySelectorAll("#moreSel .drawopt").forEach(o => { o.hidden = o.disabled = r === "viewer"; });
+  updateMoreMenu();
   for (const id of ["tacStatus", "btnSos"]) $(id).style.display = r === "car" ? "" : "none";
   setFollow(follow);
 }
@@ -2306,6 +2336,8 @@ function setMode(m) {
   mode = m === "tac" ? "tac" : "convoy";
   try { localStorage.setItem("mode", mode); } catch (e) {}
   document.body.classList.toggle("tac", tacMode());
+  updateMoreMenu();
+  if (!tacMode()) { if (typeof drw !== "undefined" && drw.kind) endDraw(); if (typeof los !== "undefined" && los.on) los.on = false; }
   $("modeSel").value = mode;
   if (!tacMode()) { rbClear(); rb.on = false; $("btnRb").classList.remove("on"); }
   // Markers are rebuilt in the new style.
@@ -2956,14 +2988,21 @@ function fenceAlert(name, entered, f) {
 //
 // Both come from OpenStreetMap (Overpass), looked up in half-degree squares (about 55 × 35 km) as you look
 // round and kept on the phone for 30 days. (The road map's own data only has fuel at street-level zoom.)
+// Cameras come in kinds: fixed, average speed and red light. Average-speed zones are OpenStreetMap
+// "enforcement" relations with a start ("from") and end ("to"); the road between them comes from the route
+// planner, and while you drive through one a bar shows how far through you are and your average speed.
 
 const poiOpt = { fuel: false, cams: false };
 try { Object.assign(poiOpt, JSON.parse(localStorage.getItem("poiOpt") || "{}")); } catch (e) {}
 const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
-const CAM_CELL = 0.5, CAM_KEEP_MS = 30 * 864e5, CAM_WARN_M = 600;
-let camCells = {};   // "lat,lon" -> { t, pts: [[lat, lon, "30 mph"], ...], fuel: [[lat, lon, "Shell"], ...] }
+const CAM_CELL = 0.5, CAM_KEEP_MS = 30 * 864e5, CAM_WARN_M = 600, POI_VER = 2;
+const CAM_KINDS = { fixed: "Fixed speed camera", avg: "Average speed camera", red: "Red light camera" };
+let camCells = {};   // "lat,lon" -> { v, t, pts: [[lat, lon, "30 mph", kind, dir]], fuel: [[lat, lon, name]], zones: [...] }
 try { camCells = JSON.parse(localStorage.getItem("poiCells") || "{}"); } catch (e) {}
+let zonePaths = {};  // relation id -> { p: [[lon, lat], ...], len } or { fail: time }
+try { zonePaths = JSON.parse(localStorage.getItem("zonePaths") || "{}"); } catch (e) {}
 const camLoading = new Set(), camWarned = new Map();
+const savePoi = () => { try { localStorage.setItem("poiCells", JSON.stringify(camCells)); localStorage.setItem("zonePaths", JSON.stringify(zonePaths)); } catch (e) {} };
 
 function poiIcon(color, draw) {
   const S = 2, n = 30 * S, c = document.createElement("canvas");
@@ -2972,35 +3011,52 @@ function poiIcon(color, draw) {
   g.beginPath(); g.arc(n / 2, n / 2, n / 2 - S, 0, Math.PI * 2);
   g.fillStyle = color; g.fill(); g.lineWidth = 2.5 * S; g.strokeStyle = "#fff"; g.stroke();
   g.fillStyle = g.strokeStyle = "#fff";
-  draw(g, S);
+  draw(g, S, color);
   return { width: n, height: n, data: g.getImageData(0, 0, n, n).data };
 }
+const camBody = (g, S, col, y = 0) => {
+  g.fillRect(6 * S, (11 + y) * S, 15 * S, 9 * S);
+  g.beginPath(); g.moveTo(21 * S, (13 + y) * S); g.lineTo(25 * S, (11 + y) * S); g.lineTo(25 * S, (20 + y) * S); g.lineTo(21 * S, (18 + y) * S); g.fill();
+  g.fillStyle = col; g.beginPath(); g.arc(11 * S, (15.5 + y) * S, 2.6 * S, 0, Math.PI * 2); g.fill(); g.fillStyle = "#fff";
+};
 function addPoiLayers() {
   const ml = map._ml;
-  if (!ml.hasImage("x-fuel-ic")) ml.addImage("x-fuel-ic", poiIcon("#00796b", (g, S) => {
-    g.fillRect(9 * S, 8 * S, 8 * S, 15 * S);                       // pump
+  const img = (id, icon) => { if (!ml.hasImage(id)) ml.addImage(id, icon, { pixelRatio: 2 }); };
+  img("x-fuel-ic", poiIcon("#00796b", (g, S) => {
+    g.fillRect(9 * S, 8 * S, 8 * S, 15 * S);
     g.fillStyle = "#00796b"; g.fillRect(10.5 * S, 10 * S, 5 * S, 4 * S); g.fillStyle = "#fff";
     g.lineWidth = 1.8 * S; g.beginPath(); g.moveTo(17 * S, 11 * S); g.lineTo(20.5 * S, 13 * S); g.lineTo(20.5 * S, 20 * S);
-    g.lineTo(22 * S, 20 * S); g.lineTo(22 * S, 12 * S); g.stroke();  // hose
-  }), { pixelRatio: 2 });
-  if (!ml.hasImage("x-cam-ic")) ml.addImage("x-cam-ic", poiIcon("#d32f2f", (g, S) => {
-    g.fillRect(6 * S, 11 * S, 15 * S, 9 * S);                       // camera body
-    g.beginPath(); g.moveTo(21 * S, 13 * S); g.lineTo(25 * S, 11 * S); g.lineTo(25 * S, 20 * S); g.lineTo(21 * S, 18 * S); g.fill();
-    g.fillStyle = "#d32f2f"; g.beginPath(); g.arc(11 * S, 15.5 * S, 2.6 * S, 0, Math.PI * 2); g.fill();
-  }), { pixelRatio: 2 });
+    g.lineTo(22 * S, 20 * S); g.lineTo(22 * S, 12 * S); g.stroke();
+  }));
+  img("x-cam-ic", poiIcon("#d32f2f", (g, S, c) => camBody(g, S, c)));
+  img("x-avg-ic", poiIcon("#6a1b9a", (g, S, c) => {
+    camBody(g, S, c, -4);
+    g.font = `800 ${8.5 * S}px sans-serif`; g.textAlign = "center"; g.fillText("AVG", 15 * S, 25.5 * S);
+  }));
+  img("x-red-ic", poiIcon("#263238", (g, S) => {
+    g.fillRect(11 * S, 6 * S, 8 * S, 18 * S);
+    [["#e53935", 9.5], ["#fdd835", 15], ["#43a047", 20.5]].forEach(([c, y]) => { g.fillStyle = c; g.beginPath(); g.arc(15 * S, y * S, 2.2 * S, 0, Math.PI * 2); g.fill(); });
+  }));
   const label = (field) => ({ "text-field": field, "text-font": ["Noto Sans Regular"], "text-size": 11, "text-offset": [0, 1.3],
                               "text-anchor": "top", "text-optional": true, "icon-allow-overlap": true, "icon-size": 1 });
   const halo = (c) => ({ "text-color": c, "text-halo-color": "rgba(255,255,255,0.95)", "text-halo-width": 1.6 });
+  const fc = { type: "FeatureCollection", features: [] };
+  if (!ml.getSource("x-avgz")) {
+    ml.addSource("x-avgz", { type: "geojson", data: fc });
+    ml.addLayer({ id: "x-avgz", type: "line", source: "x-avgz", minzoom: 8, layout: { "line-cap": "round", "line-join": "round", visibility: "none" },
+                  paint: { "line-color": "#8e24aa", "line-opacity": 0.55, "line-width": ["interpolate", ["linear"], ["zoom"], 8, 3, 16, 10] } });
+  }
   if (!ml.getSource("x-fuel")) {
-    ml.addSource("x-fuel", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    ml.addSource("x-fuel", { type: "geojson", data: fc });
     ml.addLayer({ id: "x-fuel", type: "symbol", source: "x-fuel", minzoom: 9,
                   layout: { ...label(["step", ["zoom"], "", 12, ["get", "n"]]), "icon-image": "x-fuel-ic", visibility: "none" },
                   paint: halo("#00594f") });
   }
   if (!ml.getSource("x-cams")) {
-    ml.addSource("x-cams", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    ml.addSource("x-cams", { type: "geojson", data: fc });
     ml.addLayer({ id: "x-cams", type: "symbol", source: "x-cams", minzoom: 8,
-                  layout: { ...label(["get", "s"]), "icon-image": "x-cam-ic", visibility: "none" }, paint: halo("#b71c1c") });
+                  layout: { ...label(["get", "s"]), "icon-image": ["match", ["get", "k"], "avg", "x-avg-ic", "red", "x-red-ic", "x-cam-ic"], visibility: "none" },
+                  paint: halo("#b71c1c") });
   }
   applyPoi();
 }
@@ -3009,8 +3065,9 @@ map.whenReady(addPoiLayers);
 function applyPoi() {
   const ml = map._ml;
   if (!map._ready) return;
-  if (ml.getLayer("x-fuel")) ml.setLayoutProperty("x-fuel", "visibility", poiOpt.fuel ? "visible" : "none");
-  if (ml.getLayer("x-cams")) ml.setLayoutProperty("x-cams", "visibility", poiOpt.cams ? "visible" : "none");
+  for (const [id, on] of [["x-fuel", poiOpt.fuel], ["x-cams", poiOpt.cams], ["x-avgz", poiOpt.cams]])
+    if (ml.getLayer(id)) ml.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+  if (!poiOpt.cams) zoneLeave(true);
   if (poiOpt.cams || poiOpt.fuel) { loadCams(); drawCams(); }
 }
 for (const [id, k] of [["showFuel", "fuel"], ["showCams", "cams"]]) {
@@ -3030,15 +3087,48 @@ function camCellsNeeded() {
   }
   return [...out].slice(0, 16);
 }
+function camSpeed(m) {
+  if (!m) return "";
+  if (/mph/.test(m)) return m.replace(/\s*mph/, " mph");
+  return /^\d+$/.test(m) ? m + " km/h" : "";
+}
+// Turn one Overpass answer into cameras, fuel stations and average-speed zones.
+function parsePoi(els) {
+  const nodes = new Map();
+  for (const e of els) if (e.type === "node") nodes.set(e.id, { ...(nodes.get(e.id) || {}), ...e, tags: { ...(nodes.get(e.id)?.tags || {}), ...(e.tags || {}) } });
+  const rels = els.filter(e => e.type === "relation");
+  const kindOf = new Map(), inZone = new Set(), zones = [];
+  for (const r of rels) {
+    const avg = r.tags?.enforcement === "average_speed", red = r.tags?.enforcement === "traffic_signals";
+    const mem = (r.members || []).filter(m => m.type === "node" && nodes.has(m.ref));
+    for (const m of mem) if (m.role === "device" || avg) kindOf.set(m.ref, avg ? "avg" : red ? "red" : kindOf.get(m.ref));
+    if (!avg) continue;
+    mem.forEach(m => inZone.add(m.ref));
+    const dev = mem.filter(m => m.role === "device");
+    const from = mem.find(m => m.role === "from") || dev[0], to = mem.find(m => m.role === "to") || dev[dev.length - 1];
+    if (!from || !to || from.ref === to.ref) continue;
+    const lim = r.tags.maxspeed || dev.map(m => nodes.get(m.ref).tags?.maxspeed).find(Boolean) || "";
+    const at = (m) => [+nodes.get(m.ref).lat.toFixed(6), +nodes.get(m.ref).lon.toFixed(6)];
+    zones.push({ id: r.id, lim: camSpeed(lim), from: at(from), to: at(to), name: r.tags.name || "" });
+  }
+  const tagKind = (t) => /average/.test(t?.enforcement || t?.speed_camera || t?.["camera:type"] || "") ? "avg"
+                        : /traffic_signals|red/.test(t?.enforcement || t?.speed_camera || "") ? "red" : "fixed";
+  const cams = [...nodes.values()].filter(n => n.tags?.highway === "speed_camera")
+    .map(n => [+n.lat.toFixed(5), +n.lon.toFixed(5), camSpeed(n.tags.maxspeed), kindOf.get(n.id) || tagKind(n.tags), n.tags.direction || "", inZone.has(n.id) ? 1 : 0]);
+  const fuel = els.filter(e => e.tags?.amenity === "fuel" && (e.lat ?? e.center?.lat) != null)
+    .map(e => [+(e.lat ?? e.center.lat).toFixed(5), +(e.lon ?? e.center.lon).toFixed(5), (e.tags.brand || e.tags.name || "").slice(0, 24)]);
+  return { cams, fuel, zones };
+}
 async function loadCams() {
   if (!(poiOpt.cams || poiOpt.fuel) || !navigator.onLine) return;
   for (const k of camCellsNeeded()) {
     const have = camCells[k];
-    if ((have && Date.now() - have.t < CAM_KEEP_MS) || camLoading.has(k)) continue;
+    if ((have && have.v === POI_VER && Date.now() - have.t < CAM_KEEP_MS) || camLoading.has(k)) continue;
     camLoading.add(k);
     const [s, w] = k.split(",").map(Number);
     const bb = `(${s},${w},${s + CAM_CELL},${w + CAM_CELL})`;
-    const q = `[out:json][timeout:25];(node["highway"="speed_camera"]${bb};nwr["amenity"="fuel"]${bb};);out tags center;`;
+    const q = `[out:json][timeout:25];(node["highway"="speed_camera"]${bb};nwr["amenity"="fuel"]${bb};)->.a;.a out tags center;` +
+              `rel["type"="enforcement"]["enforcement"~"^(average_speed|traffic_signals)$"]${bb}->.r;.r out body;node(r.r)->.m;.m out skel;`;
     let got = null;
     for (const url of OVERPASS) {
       try {
@@ -3048,48 +3138,199 @@ async function loadCams() {
     }
     camLoading.delete(k);
     if (!got) continue;   // try again next time the map moves
-    const at = (e) => [+(e.lat ?? e.center?.lat).toFixed(5), +(e.lon ?? e.center?.lon).toFixed(5)];
-    const els = got.elements.filter(e => (e.lat ?? e.center?.lat) != null);
-    camCells[k] = { t: Date.now(),
-      pts: els.filter(e => e.tags?.highway === "speed_camera").map(e => [...at(e), camSpeed(e.tags.maxspeed)]),
-      fuel: els.filter(e => e.tags?.amenity === "fuel").map(e => [...at(e), (e.tags.brand || e.tags.name || "").slice(0, 24)]) };
-    try { localStorage.setItem("poiCells", JSON.stringify(camCells)); } catch (e) {}
+    const pz = parsePoi(got.elements || []);
+    camCells[k] = { v: POI_VER, t: Date.now(), pts: pz.cams, fuel: pz.fuel, zones: pz.zones };
+    savePoi();
     drawCams();
   }
+  loadZonePaths();
 }
-function camSpeed(m) {
-  if (!m) return "";
-  if (/mph/.test(m)) return m.replace(/\s*mph/, " mph");
-  return /^\d+$/.test(m) ? m + " km/h" : "";
+function allCams() { return Object.values(camCells).flatMap(c => c.pts || []); }
+function allZones() {
+  const seen = new Map();
+  for (const c of Object.values(camCells)) for (const z of c.zones || []) seen.set(z.id, z);
+  return [...seen.values()];
 }
-function allCams() { return Object.values(camCells).flatMap(c => c.pts); }
+// The road through each zone, from the route planner (one at a time, nearest first).
+let zoneFetching = false;
+async function loadZonePaths() {
+  if (zoneFetching || !poiOpt.cams || !navigator.onLine) return;
+  const c = me || { lat: map.getCenter().lat, lon: map.getCenter().lng };
+  const want = allZones().filter(z => !zonePaths[z.id]?.p && !(zonePaths[z.id]?.fail > Date.now() - 864e5))
+    .map(z => ({ z, d: distM(c, { lat: z.from[0], lon: z.from[1] }) })).filter(x => x.d < 60000).sort((a, b) => a.d - b.d).slice(0, 12);
+  if (!want.length) return;
+  zoneFetching = true;
+  for (const { z } of want) {
+    try {
+      const r = await fetch(`${NAV_ROUTER}${z.from[1]},${z.from[0]};${z.to[1]},${z.to[0]}?overview=full&geometries=geojson`);
+      const j = await r.json(), rt = j.routes?.[0];
+      const straight = distM({ lat: z.from[0], lon: z.from[1] }, { lat: z.to[0], lon: z.to[1] });
+      // A route much longer than the gap means it went round the houses (wrong side of a dual carriageway).
+      if (rt && rt.distance < straight * 2 + 300) zonePaths[z.id] = { p: rt.geometry.coordinates.map(([a, b]) => [+a.toFixed(6), +b.toFixed(6)]), len: rt.distance };
+      else zonePaths[z.id] = { p: [[z.from[1], z.from[0]], [z.to[1], z.to[0]]], len: straight };
+    } catch (e) { zonePaths[z.id] = { fail: Date.now() }; }
+    await new Promise(r => setTimeout(r, 1100));
+  }
+  zoneFetching = false;
+  savePoi();
+  drawCams();
+}
 function drawCams() {
   if (!map._ready) return;
-  const fc = (list, prop) => ({ type: "FeatureCollection", features: list.map(([lat, lon, v]) =>
-    ({ type: "Feature", properties: { [prop]: v }, geometry: { type: "Point", coordinates: [lon, lat] } })) });
-  map._ml.getSource("x-cams")?.setData(fc(allCams(), "s"));
-  map._ml.getSource("x-fuel")?.setData(fc(Object.values(camCells).flatMap(c => c.fuel || []), "n"));
+  const fc = (list, props) => ({ type: "FeatureCollection", features: list.map((x, i) =>
+    ({ type: "Feature", properties: props(x, i), geometry: { type: "Point", coordinates: [x[1], x[0]] } })) });
+  map._ml.getSource("x-cams")?.setData(fc(allCams(), ([, , sp, k], i) => ({ s: sp, k: k || "fixed", i })));
+  map._ml.getSource("x-fuel")?.setData(fc(Object.values(camCells).flatMap(c => c.fuel || []), ([, , n], i) => ({ n, i })));
+  map._ml.getSource("x-avgz")?.setData({ type: "FeatureCollection", features: allZones().filter(z => zonePaths[z.id]?.p)
+    .map(z => ({ type: "Feature", properties: { id: z.id }, geometry: { type: "LineString", coordinates: zonePaths[z.id].p } })) });
 }
 let camMoveTimer = null;
 map.on("moveend", () => { if (!poiOpt.cams && !poiOpt.fuel) return; clearTimeout(camMoveTimer); camMoveTimer = setTimeout(loadCams, 800); });
 
+// Tap a camera, fuel station or zone for what OpenStreetMap says about it.
+function poiAt(ll) {
+  if (!map._ready || !(poiOpt.cams || poiOpt.fuel)) return false;
+  const p = map.latLngToContainerPoint(ll), box = [[p.x - 14, p.y - 14], [p.x + 14, p.y + 14]];
+  const layers = ["x-cams", "x-fuel", "x-avgz"].filter(l => map._ml.getLayer(l) && map._ml.getLayoutProperty(l, "visibility") === "visible");
+  const f = map._ml.queryRenderedFeatures(box, { layers })[0];
+  if (!f) return false;
+  const far = me ? ` · ${fmtDist(distM(me, { lat: ll.lat, lon: ll.lng }))} away` : "";
+  let html;
+  if (f.layer.id === "x-fuel") html = `<b>⛽ ${esc(f.properties.n || "Fuel station")}</b><br>Fuel station${far}`;
+  else if (f.layer.id === "x-avgz") {
+    const z = allZones().find(x => x.id === f.properties.id);
+    html = `<b>Average speed zone</b>${z?.name ? "<br>" + esc(z.name) : ""}<br>${z?.lim ? "Limit " + esc(z.lim) + " · " : ""}${fmtDist(zonePaths[f.properties.id]?.len || 0)} long`;
+  } else {
+    const c = allCams()[f.properties.i] || [];
+    const dir = c[4] ? `<br>Facing ${/^\d+$/.test(c[4]) ? DIRS[POINTS[Math.round(c[4] / 45) % 8]] : esc(c[4])}` : "";
+    html = `<b>${CAM_KINDS[c[3] || "fixed"]}</b><br>${c[2] ? "Limit " + esc(c[2]) : "Limit not recorded"}${dir}${far}`;
+  }
+  map.openPopupAt(ll, html + `<br><span style="color:#777;font-size:12px">From OpenStreetMap: may be out of date</span>`);
+  return true;
+}
+
+// ---------- average-speed zones while you drive
+const zone = { cur: null };   // { z, path, cum, len, entryAlong, entryT, along, seg, off, warnedOver }
+function zonePath(z) {
+  const zp = zonePaths[z.id];
+  if (!zp?.p) return null;
+  if (!zp.cum) { const pts = zp.p.map(([lon, lat]) => ({ lat, lon })); const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1], pts[i])); Object.defineProperty(zp, "cum", { value: { pts, cum } }); }
+  return zp.cum;
+}
+// Nearest point on a path: { d (m off it), along (m from its start), seg, heading of the road there }.
+function onPath(P, cum, lo = 0, hi = P.length - 1) {
+  const kx = Math.cos(me.lat * Math.PI / 180) * 111320, ky = 110540;
+  let best = { d: Infinity };
+  for (let i = Math.max(0, lo); i < Math.min(hi, P.length - 1); i++) {
+    const ax = (P[i].lon - me.lon) * kx, ay = (P[i].lat - me.lat) * ky, bx = (P[i + 1].lon - me.lon) * kx, by = (P[i + 1].lat - me.lat) * ky;
+    const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy, t = L2 ? Math.max(0, Math.min(1, -(ax * vx + ay * vy) / L2)) : 0;
+    const d = Math.hypot(ax + vx * t, ay + vy * t);
+    if (d < best.d) best = { d, seg: i, along: cum[i] + (cum[i + 1] - cum[i]) * t, hdg: bearing(P[i], P[i + 1]) };
+  }
+  return best;
+}
+const angDiff = (a, b) => { const x = Math.abs(a - b) % 360; return x > 180 ? 360 - x : x; };
+const limNum = (s) => { const m = String(s || "").match(/(\d+)\s*(mph|km\/h)?/); return m ? { v: +m[1], u: m[2] || "mph" } : null; };
+function checkZones() {
+  if (!poiOpt.cams || !me || role() !== "car") return;
+  const moving = (me.speed || 0) > 4;
+  if (zone.cur) {
+    const c = zone.cur, b = onPath(c.P, c.cum, c.seg - 3, c.seg + 200);
+    if (b.d > 60 || (moving && angDiff(me.heading || 0, b.hdg) > 100)) c.off++;
+    else { c.off = 0; c.seg = b.seg; c.along = Math.max(c.along, b.along); }
+    if (c.along < 3) { c.entryT = Date.now(); c.entryAlong = c.along; }   // the clock starts at the start line
+    if (c.off >= 4) return zoneLeave(true);
+    if (c.len - c.along < 15) return zoneLeave(false);
+    renderZoneBar();
+    return;
+  }
+  if (!moving) return;
+  for (const z of allZones()) {
+    const zp = zonePath(z);
+    if (!zp || distM(me, { lat: z.from[0], lon: z.from[1] }) > zp.cum[zp.cum.length - 1] + 1000) continue;
+    const b = onPath(zp.pts, zp.cum);
+    if (b.d > 35 || angDiff(me.heading || 0, b.hdg) > 50) continue;
+    const len = zp.cum[zp.cum.length - 1];
+    if (b.along > len - 50) continue;
+    zone.cur = { z, P: zp.pts, cum: zp.cum, len, seg: b.seg, along: b.along, entryAlong: b.along, entryT: Date.now(), off: 0, warnedOver: false };
+    const lim = z.lim ? `, ${z.lim}` : "";
+    navSayAny(`Average speed zone${lim}, ${spokenDist(len - b.along)}`);
+    toast(`📷 Average speed zone${lim} · ${fmtDist(len - b.along)}`);
+    document.body.classList.add("avgz");
+    renderZoneBar();
+    return;
+  }
+}
+function zoneAvg() {
+  const c = zone.cur, dt = (Date.now() - c.entryT) / 1000, dd = c.along - c.entryAlong;
+  return dt > 4 && dd > 60 ? dd / dt : null;   // m/s, once there's enough to go on
+}
+const toUnit = (ms, u) => u === "km/h" ? ms * 3.6 : ms * 2.23694;
+function renderZoneBar() {
+  const c = zone.cur, lim = limNum(c.z.lim), u = lim?.u || "mph", avg = zoneAvg(), bar = $("avgBar");
+  const frac = Math.min(1, Math.max(0, c.along / c.len));
+  bar.querySelector(".sign").textContent = lim ? lim.v : "?";
+  bar.querySelector(".left").textContent = fmtDist(Math.max(0, c.len - c.along)) + " left";
+  bar.querySelector(".fill").style.width = (frac * 100) + "%";
+  bar.querySelector(".car").style.left = (frac * 100) + "%";
+  const v = avg == null ? null : toUnit(avg, u), over = lim && v != null && v > lim.v + 0.5;
+  bar.querySelector(".v").textContent = v == null ? "–" : Math.round(v);
+  bar.querySelector(".l").textContent = "avg " + u;
+  bar.classList.toggle("over", !!over);
+  if (over && !c.warnedOver && (Date.now() - c.entryT) > 20000) { c.warnedOver = true; navSayAny("Your average speed is over the limit"); }
+}
+function zoneLeave(lost) {
+  if (!zone.cur) return;
+  const c = zone.cur, lim = limNum(c.z.lim), avg = zoneAvg();
+  zone.cur = null;
+  document.body.classList.remove("avgz");
+  if (lost) return;
+  const v = avg == null ? null : Math.round(toUnit(avg, lim?.u || "mph"));
+  navSayAny("End of average speed zone" + (v != null ? `. Your average was ${v} ${lim?.u === "km/h" ? "kilometres an hour" : "miles an hour"}` : ""));
+  toast("📷 End of average speed zone" + (v != null ? ` · your average ${v} ${lim?.u || "mph"}` : ""));
+}
+// Spoken alerts for cameras and zones: on if either navigation voice or "read messages aloud" is on.
+function navSayAny(text) {
+  if (!(navVoice || speak) || !("speechSynthesis" in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "en-GB";
+  speechSynthesis.speak(u);
+}
+
 // Warn once per camera when it's within 600 m and roughly in line ahead while moving (not one on a
-// parallel street: no more than about 120 m to the side of your line of travel).
+// parallel street: no more than about 120 m to the side of your line of travel). Average-speed cameras
+// that belong to a mapped zone are left to the zone bar.
 function checkCams() {
+  checkZones();
   if (!poiOpt.cams || !me || role() !== "car" || (me.speed || 0) < 5) return;
   const t = Date.now();
-  for (const [lat, lon, sp] of allCams()) {
-    const c = { lat, lon }, d = distM(me, c);
-    if (d > CAM_WARN_M) continue;
-    let off = Math.abs(bearing(me, c) - (me.heading || 0)) % 360;
-    if (off > 180) off = 360 - off;
-    const k = lat + "," + lon;
-    if (off > 40 || d * Math.sin(off * Math.PI / 180) > 120 || t - (camWarned.get(k) || 0) < 5 * 60e3) continue;
+  const ahead = (c, maxD) => {
+    const d = distM(me, c);
+    if (d > maxD) return null;
+    let off = angDiff(bearing(me, c), me.heading || 0);
+    return off > 40 || d * Math.sin(off * Math.PI / 180) > 120 ? null : d;
+  };
+  if (!zone.cur) for (const z of allZones()) {       // a zone coming up
+    const k = "z" + z.id, d = ahead({ lat: z.from[0], lon: z.from[1] }, CAM_WARN_M);
+    if (d == null || t - (camWarned.get(k) || 0) < 5 * 60e3) continue;
+    const zp = zonePath(z);
+    if (zp) { const p1 = zp.pts[0], p2 = zp.pts[Math.min(3, zp.pts.length - 1)]; if (angDiff(bearing(p1, p2), me.heading || 0) > 60) continue; }
     camWarned.set(k, t);
-    const text = `Speed camera ahead, ${fmtLen(Math.round(d / 10) * 10)}` + (sp ? `, ${sp}` : "");
+    const text = `Average speed zone ahead, ${fmtLen(Math.round(d / 10) * 10)}` + (z.lim ? `, ${z.lim}` : "");
+    toast("📷 " + text);
+    navSayAny(text);
+  }
+  for (const [lat, lon, sp, kind, , partOfZone] of allCams()) {
+    if (partOfZone || (kind === "avg" && zone.cur)) continue;   // the zone warning and bar cover these
+    const c = { lat, lon }, d = ahead(c, CAM_WARN_M), k = lat + "," + lon;
+    if (d == null || t - (camWarned.get(k) || 0) < 5 * 60e3) continue;
+    camWarned.set(k, t);
+    const what = kind === "red" ? "Red light camera" : kind === "avg" ? "Average speed camera" : "Speed camera";
+    const text = `${what} ahead, ${fmtLen(Math.round(d / 10) * 10)}` + (sp ? `, ${sp}` : "");
     toast("📷 " + text);
     if (navigator.vibrate) navigator.vibrate([150, 80, 150]);
-    if (speak && "speechSynthesis" in window) { const say = new SpeechSynthesisUtterance(text); say.lang = "en-GB"; speechSynthesis.speak(say); }
+    navSayAny(text);
   }
 }
 
@@ -4078,7 +4319,7 @@ map.on("click", (e) => {
   else if (navPick) { navPick = false; document.body.classList.remove("placing"); chooseDest({ lat: e.latlng.lat, lon: e.latlng.lng, n: "Map point" }); }
   else if (rb.on) rbClick(e.latlng);
   else if (placing) openWaypoint(e.latlng);
-  else { const d = drawingAt(e.latlng); if (d) openDrawCard(d, e.latlng); }
+  else { const d = drawingAt(e.latlng); if (d) openDrawCard(d, e.latlng); else poiAt(e.latlng); }
 });
 // Long-press: a car drops a pin, a home base sets where home is.
 map.on("contextmenu", (e) => {
