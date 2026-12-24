@@ -245,6 +245,23 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
 .swatches { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 .swatches button { width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 50%; background: var(--c); border: 3px solid transparent; }
 .swatches button.on { border-color: var(--text); }
+/* chat */
+#chatTabs { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 8px; }
+#chatTabs button { min-height: 34px; padding: 4px 12px; border-radius: 999px; white-space: nowrap; font-size: 14px; flex: none; }
+#chatTabs button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+#chatTabs .n { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: #c62828;
+  color: #fff; font-size: 11px; font-weight: 800; }
+#history.chat { max-height: 34vh; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding: 8px 2px;
+  border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-top: 8px; }
+#history.chat .b { max-width: 82%; padding: 6px 10px; border-radius: 12px; background: var(--bg); font-size: 14px; border-bottom: none; }
+#history.chat .b.mine { align-self: flex-end; background: var(--accent); color: #fff; }
+#history.chat .b.sys { align-self: center; background: none; color: var(--muted); font-size: 12px; padding: 2px; }
+#history.chat .b .who { font-weight: 700; display: block; font-size: 12px; }
+#history.chat .b .t { float: none; font-size: 11px; opacity: .7; margin-left: 6px; }
+#msgCount { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border-radius: 9px; background: #c62828;
+  color: #fff; font-size: 11px; font-weight: 800; }
+#msgCount[hidden] { display: none; }
+#dlgMsg .quick button { min-height: 44px; }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
@@ -258,7 +275,7 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
   <button id="btnConnect" class="primary">Connect unit</button>
   <button id="btnView" title="Switch between following you and showing everyone">Fit all</button>
   <button id="btnAlert" class="convoy-only" title="Tell the convoy you need to stop">Need stop</button>
-  <button id="btnMsg" title="Send a message to the convoy">💬 Message</button>
+  <button id="btnMsg" title="Chat with the convoy">💬 Chat<span id="msgCount" hidden></span></button>
   <select id="moreSel" class="moresel" aria-label="More tools">
     <option value="">⋯ More</option>
     <option value="draw:line" class="drawopt">✏️ Draw a line</option>
@@ -320,10 +337,12 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
 
 <dialog id="dlgMsg">
   <div class="msgbar">
-    <h2>Message the convoy</h2>
+    <h2>Chat</h2>
     <button class="linkbtn" id="btnEditQuick">Edit buttons</button>
   </div>
-  <div class="quick" id="quick"></div>
+  <div id="chatTabs"></div>
+  <div class="history chat" id="history"></div>
+  <div class="quick" id="quick" style="margin-top:10px"></div>
   <div class="msgbar" id="quickEditBar" style="display:none;margin:10px 0 0">
     <button class="linkbtn" id="btnResetQuick">Reset to defaults</button>
     <button class="primary" id="btnSaveQuick">Save buttons</button>
@@ -333,7 +352,6 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
     <button class="primary" id="btnSend">Send</button>
   </div>
   <label class="check"><input type="checkbox" id="chkSpeak"> Read incoming messages aloud</label>
-  <div class="history" id="history"></div>
   <div class="row" style="display:flex;justify-content:flex-end;margin-top:12px"><button id="btnMsgClose">Close</button></div>
 </dialog>
 
@@ -1556,22 +1574,36 @@ async function sendWaypoint(active, lat, lon, label) {
 
 const recentMsgs = new Map();   // "slot|text" -> when we last showed it
 
-function deliverMessage(slot, text, viaNet, from) {
-  const key = slot + "|" + (from || "") + "|" + text, t = Date.now();
+// to: set for a private message (to our slot); those only come over the internet and are never passed on.
+function deliverMessage(slot, text, viaNet, from, to) {
+  const key = slot + "|" + (from || "") + "|" + (to ?? "") + "|" + text, t = Date.now();
   for (const [k, at] of recentMsgs) if (t - at > 20000) recentMsgs.delete(k);
   if (recentMsgs.has(key)) return;            // already arrived the other way
   recentMsgs.set(key, t);
-  receiveMessage(slot, text, from);
-  if (!viaNet) netPublish({ t: "m", s: slot, x: text });   // pass radio messages on to internet-only cars
+  receiveMessage(slot, text, from, to);
+  if (!viaNet && to == null) netPublish({ t: "m", s: slot, x: text });   // pass radio messages on to internet-only cars
 }
 
-function receiveMessage(slot, text, from) {
+function receiveMessage(slot, text, from, to) {
   const u = slot >= 0 ? getUnit(slot) : { name: from || "Home", color: "#455a64" };
-  history.unshift({ who: u.name, color: u.color, text, t: new Date() });
-  if (history.length > 30) history.pop();
-  renderHistory();
-  msgQueue.push({ who: u.name, color: u.color, text });
+  const conv = to != null && slot >= 0 ? "s" + slot : "all";
+  addChat({ conv, who: u.name, color: u.color, text });
+  msgQueue.push({ who: u.name + (conv !== "all" ? " (to you)" : ""), color: u.color, text });
   if (!msgTimer) showNextMessage();
+}
+
+// ---------- chat history: "all" for everyone, "s<slot>" for a private chat. Kept on this device.
+
+const CHAT_MAX = 300;
+let chatConv = "all";
+const unread = {};   // conv -> count
+try { for (const h of JSON.parse(localStorage.getItem("chat") || "[]")) history.push({ ...h, t: new Date(h.t) }); } catch (e) {}
+function addChat(h) {
+  history.unshift({ conv: "all", ...h, t: new Date() });
+  if (history.length > CHAT_MAX) history.length = CHAT_MAX;
+  try { localStorage.setItem("chat", JSON.stringify(history.map(x => ({ ...x, t: +x.t })))); } catch (e) {}
+  if (!h.mine && !h.sys && !($("dlgMsg").open && chatConv === (h.conv || "all"))) unread[h.conv || "all"] = (unread[h.conv || "all"] || 0) + 1;
+  renderHistory();
 }
 
 function showNextMessage() {
@@ -1600,16 +1632,45 @@ function showNextMessage() {
 }
 
 function renderHistory() {
-  $("history").innerHTML = history.length ? history.map(h =>
-    `<div><span class="t">${h.t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>` +
-    `<span class="who" style="color:${h.color}">${esc(h.who)}:</span> ${esc(h.text)}</div>`).join("")
-    : `<div style="color:var(--muted)">No messages yet.</div>`;
+  // Tabs: Everyone, then everyone we know (private chats need the internet link).
+  const people = [...units.values()].filter(u => u.slot !== selfSlot() && u.name).sort((a, b) => a.slot - b.slot);
+  const convs = [["all", "Everyone"], ...(role() === "car" ? people.map(u => ["s" + u.slot, u.name]) : [])];
+  for (const h of history) if (h.conv && h.conv !== "all" && !convs.some(c => c[0] === h.conv)) convs.push([h.conv, h.who === "You" ? h.toName || h.conv : h.who]);
+  if (!convs.some(c => c[0] === chatConv)) chatConv = "all";
+  $("chatTabs").innerHTML = convs.map(([k, n]) => `<button data-c="${k}" class="${k === chatConv ? "on" : ""}">${k === "all" ? "👥 " : ""}${esc(n)}` +
+    (unread[k] ? `<span class="n">${unread[k]}</span>` : "") + `</button>`).join("");
+  $("chatTabs").querySelectorAll("button").forEach(b => b.onclick = () => { chatConv = b.dataset.c; unread[chatConv] = 0; renderHistory(); });
+  const list = history.filter(h => (h.conv || "all") === chatConv).slice().reverse();
+  const box = $("history");
+  box.innerHTML = list.length ? list.map(h => {
+    const time = `<span class="t">${h.t.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>`;
+    if (h.sys || h.who === "🚧 Geofence") return `<div class="b sys">🚧 ${esc(h.text)}${time}</div>`;
+    return `<div class="b ${h.mine || h.who === "You" ? "mine" : ""}">` + (h.mine || h.who === "You" ? "" : `<span class="who" style="color:${h.color}">${esc(h.who)}</span>`) +
+           `${esc(h.text)}${time}</div>`;
+  }).join("") : `<div style="color:var(--muted);text-align:center">${chatConv === "all" ? "No messages yet." : "No messages with " + esc(convs.find(c => c[0] === chatConv)?.[1] || "them") + " yet. Private messages go over the internet link."}</div>`;
+  box.scrollTop = box.scrollHeight;
+  if ($("dlgMsg").open) unread[chatConv] = 0;
+  const total = Object.values(unread).reduce((a, b) => a + b, 0);
+  $("msgCount").hidden = !total;
+  $("msgCount").textContent = total;
 }
 
 async function sendMessage(text) {
   text = cleanText(text);
   if (!text) return;
   if (role() === "viewer") return;
+  // A private message: internet only, to one slot.
+  if (chatConv !== "all") {
+    const to = +chatConv.slice(1), name = units.get(to)?.name || "slot " + (to + 1);
+    if (!demo) {
+      if (net.state !== "online") { toast("Private messages need the internet link (⚙ → 🌐)"); return; }
+      netPublish({ t: "m", s: selfSlot(), x: text, to });
+    }
+    addChat({ conv: chatConv, who: "You", color: "var(--accent)", text, mine: true, toName: name });
+    $("msgText").value = "";
+    toast("Sent to " + name);
+    return;
+  }
   if (role() === "home" && !demo) {
     if (net.state !== "online") { toast("Turn on the internet link in ⚙ first"); return; }
     const from = "🏠 " + (ident.name || "Home");
@@ -1627,10 +1688,8 @@ async function sendMessage(text) {
     recentMsgs.set(selfSlot() + "||" + text, Date.now());
     netPublish({ t: "m", s: selfSlot(), x: text });
   }
-  history.unshift({ who: "You", color: "var(--accent)", text, t: new Date() });
-  renderHistory();
+  addChat({ conv: "all", who: "You", color: "var(--accent)", text, mine: true });
   $("msgText").value = "";
-  $("dlgMsg").close();
   toast("Sent to convoy: " + text);
 }
 
@@ -1675,10 +1734,11 @@ function openMessages() {
   const ro = role() === "viewer";
   for (const id of ["quick", "btnEditQuick"]) $(id).style.display = ro ? "none" : "";
   document.querySelector("#dlgMsg .sendrow").style.display = ro ? "none" : "";
-  document.querySelector("#dlgMsg h2").textContent = ro ? "Convoy messages" : "Message the convoy";
+  document.querySelector("#dlgMsg h2").textContent = ro ? "Convoy messages" : "Chat";
   $("chkSpeak").checked = speak;
-  renderHistory();
   $("dlgMsg").showModal();
+  unread[chatConv] = 0;
+  renderHistory();
 }
 
 // ---------------------------------------------------------------- Bluetooth
@@ -1896,7 +1956,8 @@ async function netReceive(payload) {
     const heard = performance.now() / 1000 - Math.max(0, Date.now() - Math.min(obj.at || 0, Date.now())) / 1000;
     for (const c of obj.c) netCar(c, obj.f, mine, heard);
   } else if (obj.t === "m" && typeof obj.x === "string" && obj.s >= 0 && obj.s < 8 && obj.s !== mine) {
-    deliverMessage(obj.s, cleanText(obj.x), true);
+    if (obj.to != null && obj.to !== mine) return;   // someone else's private message
+    deliverMessage(obj.s, cleanText(obj.x), true, undefined, obj.to ?? undefined);
   } else if (obj.t === "m" && typeof obj.x === "string" && obj.s === -1 && typeof obj.hn === "string") {
     deliverMessage(-1, cleanText(obj.x), true, obj.hn.slice(0, 20));
   } else if (obj.t === "h" && typeof obj.id === "string" && obj.id !== homeId && typeof obj.la === "number" && typeof obj.lo === "number") {
@@ -2753,9 +2814,7 @@ function checkFences() {
 function fenceAlert(name, entered, f) {
   const text = `${name} ${entered ? "entered" : "left"} ${f.n}`;
   toast("🚧 " + text);
-  history.unshift({ who: "🚧 Geofence", color: "#757575", text, t: new Date() });
-  if (history.length > 30) history.pop();
-  renderHistory();
+  addChat({ conv: "all", who: "🚧 Geofence", color: "#757575", text, sys: true });
   if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
   if (speak && "speechSynthesis" in window) {
     const say = new SpeechSynthesisUtterance(text);
