@@ -696,6 +696,7 @@ const NODES = "7e0c0002-2b6a-4d31-9c8e-5a7b3c1d0000";
 const CFG   = "7e0c0003-2b6a-4d31-9c8e-5a7b3c1d0000";
 const MSG   = "7e0c0004-2b6a-4d31-9c8e-5a7b3c1d0000";
 const WPT   = "7e0c0005-2b6a-4d31-9c8e-5a7b3c1d0000";
+const DATA  = "7e0c0006-2b6a-4d31-9c8e-5a7b3c1d0000";   // LoRa data channel (newer firmware)
 const QUICK_DEFAULT = ["Fuel stop", "Toilet stop", "Food stop", "Take next exit", "Slow down",
                "Lost you - wait", "Pull over when safe", "All good"];
 const MSG_SHOW_S = 20;
@@ -710,7 +711,7 @@ let follow = true, alertOn = false, demo = null;
 // Map orientation: north up, or rotate so your direction of travel points up.
 let headingUp = false, mapBearing = 0;
 try { headingUp = localStorage.getItem("headingUp") === "1"; } catch (e) {}
-let dev = null, posChr = null, cfgChr = null, msgChr = null, wptChr = null, connecting = false;
+let dev = null, posChr = null, cfgChr = null, msgChr = null, wptChr = null, dataChr = null, connecting = false;
 // The convoy's shared waypoint (from the unit), and what's drawn for it.
 let wpt = { known: false, active: false }, wptIncoming = null, wptDraft = null, placing = false;
 const wptLayer = { pin: null, line: null, label: null, html: "", lblHtml: "" };
@@ -1180,6 +1181,16 @@ function onRecord(dv) {
     for (let i = 1; i < dv.byteLength; i++) wptIncoming.label += String.fromCharCode(dv.getUint8(i));
     onUnitWaypoint(wptIncoming);
     wptIncoming = null;
+  } else if (type === 7 && dv.byteLength >= 6) {
+    // LoRa data pieces: origin | id | total | offset | bytes
+    const origin = dv.getUint8(1) & 7, id = dv.getUint8(2), total = dv.getUint8(3), off = dv.getUint8(4), key = origin + ":" + id + ":" + total;
+    const t = Date.now();
+    for (const [k, at] of loraSeen) if (t - at > 60000) loraSeen.delete(k);
+    if (loraSeen.has(key) || !total) return;
+    let a = loraParts.get(key);
+    if (!a || t - a.at > 30000) { a = { at: t, b: new Uint8Array(total), have: new Set() }; loraParts.set(key, a); }
+    for (let i = 5; i < dv.byteLength && off + i - 5 < total; i++) { a.b[off + i - 5] = dv.getUint8(i); a.have.add(off + i - 5); }
+    if (a.have.size >= total) { loraParts.delete(key); loraSeen.set(key, t); loraReceive(origin, a.b); }
   } else if (type === 4 && dv.byteLength >= 6) {
     // Message pieces: origin | id | total | offset | text
     const origin = dv.getUint8(1) & 7, id = dv.getUint8(2), total = dv.getUint8(3), off = dv.getUint8(4);
@@ -1946,12 +1957,13 @@ async function sendMessage(text) {
   text = cleanText(text);
   if (!text) return;
   if (role() === "viewer") return;
-  // A private message: internet only, to one slot.
+  // A private message to one slot: over the internet, and over LoRa if the unit's firmware has the data channel.
   if (chatConv !== "all") {
     const to = +chatConv.slice(1), name = units.get(to)?.name || "slot " + (to + 1);
     if (!demo) {
-      if (net.state !== "online") { toast("Private messages need the internet link (⚙ → 🌐)"); return; }
-      netPublish({ t: "m", s: selfSlot(), x: text, to });
+      if (net.state !== "online" && !(dataChr && role() === "car")) { toast("Private messages need the internet link (⚙ → 🌐) or a unit with up-to-date firmware"); return; }
+      if (net.state === "online") netPublish({ t: "m", s: selfSlot(), x: text, to });
+      loraShare({ t: "pm", to, x: text });
     }
     addChat({ conv: chatConv, who: "You", color: "var(--accent)", text, mine: true, toName: name });
     $("msgText").value = "";
@@ -2054,16 +2066,17 @@ async function gattConnect() {
     cfgChr = await svc.getCharacteristic(CFG);
     try { msgChr = await svc.getCharacteristic(MSG); } catch (e) { msgChr = null; }
     try { wptChr = await svc.getCharacteristic(WPT); } catch (e) { wptChr = null; }
+    try { dataChr = await svc.getCharacteristic(DATA); } catch (e) { dataChr = null; }   // older firmware: internet only for these
     const nodes = await svc.getCharacteristic(NODES);
     nodes.addEventListener("characteristicvaluechanged", (e) => { onRecord(e.target.value); });
     await nodes.startNotifications();
     $("btnConnect").textContent = dev.name || "Connected";
     $("btnConnect").classList.remove("primary");
     keepAwake();
-    toast("Connected to " + (dev.name || "unit"));
+    toast("Connected to " + (dev.name || "unit") + (dataChr ? "" : " · older firmware: SOS, markers, status and destinations go over the internet only until you update it"));
   } catch (e) {
     console.warn(e);
-    posChr = cfgChr = msgChr = wptChr = null;
+    posChr = cfgChr = msgChr = wptChr = dataChr = null;
     setTimeout(gattConnect, 2000);
   } finally {
     connecting = false;
@@ -2072,7 +2085,7 @@ async function gattConnect() {
 }
 
 function onDisconnected() {
-  posChr = cfgChr = msgChr = wptChr = null;
+  posChr = cfgChr = msgChr = wptChr = dataChr = null;
   toast("Unit disconnected – reconnecting…");
   render();
   setTimeout(gattConnect, 1000);
@@ -2454,7 +2467,7 @@ try { gridFmt = ["mgrs", "os", "ll"].includes(localStorage.getItem("gridFmt")) ?
 function tacMode() { return mode === "tac"; }
 
 // Everything tactical goes out through here.
-function share(obj) { netPublish(obj); }
+function share(obj) { netPublish(obj); loraShare(obj); }
 
 function fmtGrid(lat, lon) {
   if (gridFmt === "os") return toOSGrid(lat, lon);
@@ -4754,6 +4767,111 @@ $("btnLosClose").onclick = () => { $("dlgLos").close(); losClear(); };
 
 // ---------- incoming tactical data, and the once-a-second jobs
 
+// ---------- LoRa data channel
+//
+// With firmware that has the data channel (Bluetooth characteristic ...0006), SOS, tactical markers, a shared
+// destination, team/role/status and private messages also go over LoRa, so they work with no signal. Each is
+// packed into at most 117 bytes. Items heard over LoRa are passed on to the internet link for internet-only
+// phones; anything arriving both ways is only acted on once (markers by version, SOS by id, destination by time,
+// messages by their text). Drawings are too big for LoRa and stay internet-only.
+
+const LORA_MAX = 117, LD = { sos: 1, mk: 2, nv: 3, st: 4, pm: 5 };
+const MK_KEYS = Object.keys(MKTYPES), ROLE_KEYS = Object.keys(ROLES), STATUS_KEYS = Object.keys(STATUSES);
+const loraParts = new Map(), loraSeen = new Map();
+let loraChain = Promise.resolve(), loraStAt = 0;
+const utf8 = new TextEncoder();
+class LoraW {
+  constructor() { this.b = []; }
+  u8(v) { this.b.push(v & 255); return this; }
+  i32(v) { v = Math.round(v) | 0; for (let i = 0; i < 4; i++) this.b.push((v >> (8 * i)) & 255); return this; }
+  ll(lat, lon) { return this.i32(lat * 1e7).i32(lon * 1e7); }
+  ms(t) { return this.i32(t % 4294967296); }   // low 32 bits of a time in ms; rebuilt by the receiver
+  str(s, max) {   // length-prefixed UTF-8, cut on a character boundary
+    let out = "";
+    for (const ch of String(s ?? "")) { if (utf8.encode(out + ch).length > max) break; out += ch; }
+    const e = utf8.encode(out);
+    this.u8(e.length); this.b.push(...e);
+    return this;
+  }
+  room() { return LORA_MAX - this.b.length - 1; }
+  bytes() { return new Uint8Array(this.b); }
+}
+class LoraR {
+  constructor(b) { this.b = b; this.i = 0; }
+  u8() { if (this.i >= this.b.length) throw new Error("short"); return this.b[this.i++]; }
+  i32() { let v = 0; for (let k = 0; k < 4; k++) v |= this.u8() << (8 * k); return v | 0; }
+  ll() { const la = this.i32() / 1e7, lo = this.i32() / 1e7; return [la, lo]; }
+  ms() {   // the time nearest to now with these low 32 bits (good for +/- 24 days)
+    const W = 4294967296, low = this.i32() >>> 0, now = Date.now();
+    const d = (((low - now % W) % W) + W * 1.5) % W - W / 2;
+    return now + d;
+  }
+  str() { const n = this.u8(); if (this.i + n > this.b.length) throw new Error("short"); const s = new TextDecoder().decode(this.b.subarray(this.i, this.i + n)); this.i += n; return s; }
+}
+function loraEncode(o) {
+  const w = new LoraW();
+  switch (o.t) {
+    case "sos": {
+      const pos = typeof o.la === "number" && typeof o.lo === "number";
+      w.u8(LD.sos).u8((o.on ? 1 : 0) | (pos ? 2 : 0)).str(o.id, 12).str(o.n, 16);
+      if (pos) w.ll(o.la, o.lo);
+      break;
+    }
+    case "mk":
+      w.u8(LD.mk).u8(o.d ? 1 : 0).str(o.id, 12).u8(Math.max(0, MK_KEYS.indexOf(o.ty))).ll(o.la, o.lo).ms(o.v).str(o.n, 24).str(o.by, 20);   // bytes: room for an emoji or two
+      w.str(o.nt, Math.min(60, w.room()));
+      break;
+    case "nv": w.u8(LD.nv).ll(o.la, o.lo).ms(o.ts).str(o.n, 40); break;
+    case "st": w.u8(LD.st).ms(Date.now()).u8(tac.team).u8(Math.max(0, ROLE_KEYS.indexOf(tac.trole))).u8(Math.max(0, STATUS_KEYS.indexOf(tac.status))); break;
+    case "pm": w.u8(LD.pm).u8(o.to).str(o.x, 40); break;
+    default: return null;   // drawings and the periodic refresh lists: internet only
+  }
+  return w.b.length <= LORA_MAX ? w.bytes() : null;
+}
+function loraShare(o) {
+  if (!dataChr || role() !== "car" || demo) return;
+  const b = loraEncode(o);
+  if (!b) return;
+  if (o.t === "st") loraStAt = Date.now();
+  const chr = dataChr;
+  loraChain = loraChain.then(() => chr.writeValueWithResponse(b)).catch(e => console.warn("LoRa data write failed", e));   // one at a time
+}
+function loraDecode(origin, b) {
+  const r = new LoraR(b), type = r.u8();
+  if (type === LD.sos) {
+    const f = r.u8(), o = { t: "sos", on: f & 1, id: r.str(), n: r.str(), s: origin, la: null, lo: null };
+    if (f & 2) [o.la, o.lo] = r.ll();
+    return o;
+  }
+  if (type === LD.mk) {
+    const d = r.u8() & 1, id = r.str(), ty = MK_KEYS[r.u8()] || "note", [la, lo] = r.ll(), v = r.ms(), n = r.str(), by = r.str(), nt = r.str();
+    return { t: "mk", id, ty, n, nt, la, lo, by, v, d };
+  }
+  if (type === LD.nv) { const [la, lo] = r.ll(), ts = r.ms(), n = r.str(); return { t: "nv", la, lo, n, by: origin, ts }; }
+  if (type === LD.st) return { t: "st", s: origin, at: r.ms(), tm: r.u8(), rl: ROLE_KEYS[r.u8()] || "member", st: STATUS_KEYS[r.u8()] || "ok" };
+  if (type === LD.pm) return { t: "pm", s: origin, to: r.u8(), x: r.str() };
+  return null;
+}
+function loraReceive(origin, bytes) {
+  let o;
+  try { o = loraDecode(origin, bytes); } catch (e) { return; }   // cut short, or from newer firmware: ignore
+  if (!o || origin === selfSlot()) return;
+  if (o.t === "sos") receiveSos(o);
+  else if (o.t === "mk") receiveMarker(o);
+  else if (o.t === "nv") navReceive(o);
+  else if (o.t === "st") {
+    const u = getUnit(origin);
+    if (u.loraStAt && o.at <= u.loraStAt) return;   // an older copy (relayed late): keep the newer one
+    u.loraStAt = o.at;
+    if (o.tm >= 0 && o.tm < TEAMS.length) u.team = o.tm;
+    u.trole = o.rl; u.status = o.st;
+    render();
+    return;
+  } else if (o.t === "pm") { if (o.to === selfSlot()) deliverMessage(origin, cleanText(o.x), false, undefined, o.to); return; }
+  // Pass it on to phones that only have the internet link.
+  if (net.state === "online") netPublish(o);
+}
+
 function tacReceive(o) {
   if (o.t === "dr") receiveDrawing(o);
   else if (o.t === "drs" && Array.isArray(o.l)) o.l.forEach(receiveDrawing);
@@ -4772,6 +4890,7 @@ function tacTick() {
   if (themePref === "auto" && t - themeCheckAt > 60000) { themeCheckAt = t; applyTheme(); }
   if (rp.open && rp.live) { updateTrkLabels(); renderTracks(); }
   if (sosOn && role() === "car" && t - sosLastSent > SOS_REPEAT_MS) { sosLastSent = t; sendSos(true); }
+  if (dataChr && role() === "car" && t - loraStAt > 60000) loraShare({ t: "st" });
   // Re-share every marker now and then, so late joiners get them all.
   if (net.state === "online" && t - mkLastRefresh > MK_REFRESH_MS) {
     mkLastRefresh = t;
@@ -4798,10 +4917,12 @@ function saveTacSettings() {
   tac.team = parseInt($("cfgTeam").value) || 0;
   tac.trole = ROLES[$("cfgTRole").value] ? $("cfgTRole").value : "member";
   try { localStorage.setItem("tac", JSON.stringify(tac)); } catch (e) {}
+  loraShare({ t: "st" });
 }
 $("tacStatus").value = STATUSES[tac.status] ? tac.status : "ok";
 $("tacStatus").onchange = () => {
   tac.status = $("tacStatus").value;
+  loraShare({ t: "st" });
   try { localStorage.setItem("tac", JSON.stringify(tac)); } catch (e) {}
   toast("Status: " + STATUSES[tac.status].name);
   render();
