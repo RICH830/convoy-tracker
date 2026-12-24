@@ -50,6 +50,9 @@ button.alert-on { background: var(--bad); border-color: var(--bad); color: #fff;
 .pill.bad { color: var(--bad); border-color: var(--bad); }
 button.pill.link { min-height: 0; padding: 1px 10px; font-size: 13px; color: var(--accent); border-color: var(--accent); background: none; }
 /* appearance choice */
+.vehgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 10px; }
+.vehgrid label { margin-top: 8px; }
+.vehgrid small { display: block; color: var(--muted); font-size: 12px; min-height: 15px; }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-top: 6px; }
 .seg button { flex: 1; border: none; border-radius: 0; min-height: 40px; }
 .seg button + button { border-left: 1px solid var(--line); }
@@ -517,6 +520,7 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
   <div id="navRes" class="navres"></div>
   <div id="navQuick" class="navres"></div>
   <label class="check"><input type="checkbox" id="navShare" checked> Send the destination to the convoy</label>
+  <label id="navVehRow" style="display:flex;align-items:center;gap:8px;margin-top:10px"><select id="navVehSel" style="flex:1" aria-label="Vehicle"></select></label>
   <p class="hint" style="margin-top:2px">Directions need signal to plan the route; they keep going through short gaps.</p>
   <div class="row"><button id="navClose">Close</button></div>
 </dialog>
@@ -617,6 +621,23 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     </div>
     <p class="hint">Saved on the unit and on this phone. With no unit, they set who you are on the internet link.
       Changing the group ID clears the list of heard cars.</p>
+    <h3>🚐 My vehicles (for 🧭 Go)</h3>
+    <label for="vehSel">Driving today</label>
+    <select id="vehSel"></select>
+    <div id="vehEdit">
+      <label for="vehName">Name</label>
+      <input id="vehName" maxlength="24" autocomplete="off" placeholder="e.g. Van + trailer">
+      <div class="vehgrid">
+        <label>Height <input id="vehH" inputmode="decimal" placeholder="e.g. 3.2 or 10'6&quot;" autocomplete="off"><small></small></label>
+        <label>Width <input id="vehW" inputmode="decimal" placeholder="e.g. 2.3" autocomplete="off"><small></small></label>
+        <label>Length <input id="vehL" inputmode="decimal" placeholder="e.g. 11 (with trailer)" autocomplete="off"><small></small></label>
+        <label>Weight (tonnes) <input id="vehT" inputmode="decimal" placeholder="e.g. 3.5" autocomplete="off"><small></small></label>
+      </div>
+      <button type="button" id="vehDel" style="margin-top:10px;color:var(--bad)">Delete this vehicle</button>
+    </div>
+    <p class="hint">Routes avoid low bridges, narrow roads and weight limits. Metres, or feet and inches like 10'6". Measure the
+      tallest and widest point, including the trailer, roof box or ladders, and the length of vehicle and trailer together. Leave any
+      you don't know empty. Needs the TomTom key (🗺 Map tab).</p>
     </div>
     <div class="stab" data-tab="map">
     <h3 class="first">Appearance</h3>
@@ -3467,6 +3488,8 @@ map.whenReady(() => {
 
 // --- choosing where to go
 function openNav() {
+  fillVehSelect($("navVehSel"), false);
+  $("navVehRow").style.display = vehs.list.length ? "flex" : "none";
   if (role() !== "car") { toast("Directions need this phone to be a car in the convoy (⚙ Settings)"); return; }
   const q = $("navQuick");
   let h = "";
@@ -3612,7 +3635,11 @@ async function fetchNavRoute() {
     clearTimeout(to);
     const j = await r.json();
     if (!j.routes?.length) throw new Error(j.message || "no route");
-    if (nav.on && nav.dest === dest) setNavRoute(j.routes[0]);
+    if (nav.on && nav.dest === dest) {
+      setNavRoute(j.routes[0]);
+      if (vehActive() && !nav.vehWarned) { nav.vehWarned = true; navSay("Warning: this route doesn't allow for your vehicle's size. Watch for low bridges.");
+        toast(ttKey ? "⚠️ TomTom couldn't be reached: this route doesn't allow for your vehicle's size" : "⚠️ Vehicle size needs the TomTom key: this route doesn't allow for it"); }
+    }
   } catch (e) {
     nav.retryAt = Date.now() + 20000;
     if (nav.on && !nav.rt) toast("Couldn't plan a route (no signal?). Showing the direct line; trying again shortly.");
@@ -3794,7 +3821,8 @@ function navUpdate() {
   const jam = rt.traffic.filter(t => t.b > nav.along).reduce((a, t) => a + (t.delay || 0), 0);
   bar.querySelector(".eta").textContent = `Arrive ${arrive} · ${fmtMins(left)} · ${fmtDist(rt.total - nav.along)}` +
     (rt.src === "tt" ? (jam >= 60 ? ` · 🚦 +${Math.round(jam / 60)} min traffic` : " · 🚦 clear") : "") +
-    (nav.via ? ` · ⛽ via ${nav.via.n}` : "");
+    (nav.via ? ` · ⛽ via ${nav.via.n}` : "") +
+    (vehActive() ? (rt.src === "tt" ? ` · 🚐 ${vehShort()}` : " · ⚠️ vehicle size not checked") : "");
   if (rt.src === "tt" && nav.off === 0 && Date.now() - nav.checkAt > 180000 && !nav.fetching && !navFaster) checkFaster();
   // The route still ahead.
   const ahead = [[me.lon, me.lat]];
@@ -3814,6 +3842,101 @@ function navLeft() {
   for (let j = cur + 1; j < st.length; j++) left += st[j].dur;
   return left;
 }
+
+// ---------- vehicles: routes avoid low bridges, narrow roads and weight limits (TomTom)
+//
+// Saved vehicles (each with height, width, length, weight); "Driving today" picks one, or a normal car with no
+// limits. TomTom applies the sizes in car mode as well as truck mode. Car mode is kept for vans and trailers
+// (truck mode would also apply lorry bans); over 7.5 tonnes it routes as a truck.
+
+let vehs = { list: [], cur: "" };
+try {
+  vehs = Object.assign(vehs, JSON.parse(localStorage.getItem("vehicles") || "{}"));
+  const old = JSON.parse(localStorage.getItem("vehicle") || "null");   // from the single-vehicle version
+  if (old && (old.h || old.w || old.l || old.t) && !vehs.list.length) {
+    vehs.list.push({ id: "v1", n: "My vehicle", h: old.h, w: old.w, l: old.l, t: old.t }); vehs.cur = old.on ? "v1" : "";
+  }
+} catch (e) {}
+const saveVehs = () => { try { localStorage.setItem("vehicles", JSON.stringify(vehs)); localStorage.removeItem("vehicle"); } catch (e) {} };
+const curVeh = () => vehs.list.find(v => v.id === vehs.cur) || null;
+let vehEditId = vehs.cur || vehs.list[0]?.id || "";
+// Metres, or feet and inches: 10'6", 10ft 6in, 10' 6, 10 ft.
+function parseLen(t) {
+  t = String(t || "").trim().toLowerCase();
+  if (!t) return null;
+  const ft = t.match(/^(\d+(?:\.\d+)?)\s*(?:'|ft|feet|foot)\s*(?:(\d+(?:\.\d+)?)\s*(?:"|''|in|inches)?)?$/);
+  if (ft) return +((+ft[1] * 0.3048 + (+(ft[2] || 0)) * 0.0254).toFixed(2));
+  const m = t.match(/^(\d+(?:\.\d+)?)\s*m?$/);
+  return m ? +m[1] : NaN;
+}
+const ftIn = (m) => { const i = Math.round(m / 0.0254), f = Math.floor(i / 12); return `${f} ft ${i - f * 12} in`; };
+const hasSize = (v) => !!(v && (v.h || v.w || v.l || v.t));
+const vehActive = () => hasSize(curVeh());
+const vehSizes = (v) => [v.h && `${v.h} m high`, v.w && `${v.w} m wide`, v.l && `${v.l} m long`, v.t && `${v.t} t`].filter(Boolean).join(" · ");
+const vehShort = () => { const v = curVeh(); return v ? `${v.n}${v.h ? " · " + v.h + " m" : ""}` : ""; };
+function vehParams() {
+  const v = curVeh();
+  if (!hasSize(v)) return "&travelMode=car";
+  return `&travelMode=${v.t > 7.5 ? "truck" : "car"}` + (v.h ? `&vehicleHeight=${v.h}` : "") + (v.w ? `&vehicleWidth=${v.w}` : "") +
+         (v.l ? `&vehicleLength=${v.l}` : "") + (v.t ? `&vehicleWeight=${Math.round(v.t * 1000)}` : "");
+}
+function fillVehSelect(sel, withAdd) {
+  sel.replaceChildren(new Option("🚗 Normal car (no size limits)", ""),
+    ...vehs.list.map(v => new Option(`🚐 ${v.n}${hasSize(v) ? " (" + vehSizes(v) + ")" : " (no sizes yet)"}`, v.id)),
+    ...(withAdd ? [new Option("＋ Add a vehicle…", "+")] : []));
+  sel.value = vehs.cur;
+}
+function setCurVeh(id) {
+  const changed = vehs.cur !== id;
+  vehs.cur = id; saveVehs();
+  if (changed && nav.on) { nav.rt = null; nav.vehWarned = false; fetchNavRoute(); toast(id ? `🚐 Re-planning for ${curVeh().n}` : "🚗 Re-planning as a normal car"); }
+}
+function showVeh() {
+  fillVehSelect($("vehSel"), true);
+  const v = vehs.list.find(x => x.id === vehs.cur);
+  $("vehEdit").style.display = v ? "" : "none";
+  if (!v) return;
+  const switched = vehEditId !== v.id;   // another vehicle: refresh every box, even the one you're typing in
+  vehEditId = v.id;
+  if (switched || document.activeElement !== $("vehName")) $("vehName").value = v.n;
+  for (const [id, k, len] of [["vehH", "h", 1], ["vehW", "w", 1], ["vehL", "l", 1], ["vehT", "t", 0]]) {
+    const el = $(id);
+    if (switched || document.activeElement !== el) el.value = v[k] ?? "";
+    el.parentElement.querySelector("small").textContent = v[k] ? (len ? `= ${ftIn(v[k])}` : `= ${Math.round(v[k] * 1000).toLocaleString()} kg`) : "";
+  }
+}
+$("vehSel").onchange = () => {
+  let id = $("vehSel").value;          // read the choice first: finishing a box below redraws this list
+  const typing = document.activeElement;
+  if (typing && typing !== $("vehSel") && typing.closest?.("#vehEdit")) typing.dispatchEvent(new Event("change"));   // save it to the vehicle it belongs to
+  if (id === "+") {
+    id = "v" + Date.now().toString(36);
+    vehs.list.push({ id, n: `Vehicle ${vehs.list.length + 1}` });
+    setCurVeh(id); showVeh();
+    $("vehName").select(); $("vehName").focus();
+    return;
+  }
+  setCurVeh(id); showVeh();
+};
+$("vehName").onchange = () => { const v = curVeh(); if (!v) return; v.n = cleanText($("vehName").value).slice(0, 24) || v.n; saveVehs(); showVeh(); };
+for (const [id, k, max] of [["vehH", "h", 6], ["vehW", "w", 4], ["vehL", "l", 30], ["vehT", "t", 60]]) {
+  $(id).onchange = () => {
+    const v = curVeh(); if (!v) return;
+    const raw = $(id).value, val = k === "t" ? (raw.trim() ? parseFloat(raw) : null) : parseLen(raw);
+    if (val === null) delete v[k];
+    else if (!(val > 0 && val <= max)) { $(id).parentElement.querySelector("small").textContent = "⚠️ That doesn't look right"; return; }
+    else v[k] = val;
+    saveVehs(); showVeh();
+    if (nav.on) { nav.rt = null; nav.vehWarned = false; fetchNavRoute(); }   // re-plan with the new size
+  };
+}
+$("vehDel").onclick = () => {
+  const v = curVeh(); if (!v || !confirm(`Delete "${v.n}"?`)) return;
+  vehs.list = vehs.list.filter(x => x.id !== v.id);
+  setCurVeh(""); showVeh();
+};
+$("navVehSel").onchange = () => setCurVeh($("navVehSel").value);
+showVeh();
 
 // ---------- live traffic (TomTom)
 //
@@ -3858,7 +3981,7 @@ async function ttRoute(from, to, quietFail, via) {
   const head = (me?.speed || 0) > 3 ? `&vehicleHeading=${Math.round(me.heading || 0) % 360}` : "";
   const v = via ? `${via.lat.toFixed(6)},${via.lon.toFixed(6)}:` : "";
   const url = `https://api.tomtom.com/routing/1/calculateRoute/${from.lat.toFixed(6)},${from.lon.toFixed(6)}:${v}${to.lat.toFixed(6)},${to.lon.toFixed(6)}/json` +
-              `?key=${encodeURIComponent(ttKey)}&traffic=true&travelMode=car&routeType=fastest&instructionsType=coded&language=en-GB&sectionType=traffic${head}`;
+              `?key=${encodeURIComponent(ttKey)}&traffic=true&routeType=fastest&instructionsType=coded&language=en-GB&sectionType=traffic${head}${vehParams()}`;
   try {
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 12000);
     const r = await fetch(url, { signal: ctl.signal });
