@@ -599,6 +599,12 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     <div class="seg" id="themeSeg"><button type="button" data-v="light">☀️ Light</button><button type="button" data-v="dark">🌙 Dark</button><button type="button" data-v="auto">🌗 Auto</button></div>
     <p class="hint" style="margin-top:4px">Dark is easier on the eyes at night. Auto goes dark from sunset to sunrise where you are.</p>
     <label class="check"><input type="checkbox" id="showSpeed"> 🚗 Show my speed and the speed limit (Convoy mode)</label>
+    <h3>🚦 Live traffic (TomTom)</h3>
+    <p class="hint" style="margin-top:2px">With a free TomTom key, 🧭 Go routes round jams, shows traffic delays in the arrival time, and
+      offers faster routes as you drive. <a href="https://developer.tomtom.com/" target="_blank" rel="noopener">Get a free key</a>. The key stays on this phone.</p>
+    <input id="ttKey" type="password" placeholder="Paste your TomTom API key" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <div style="display:flex;gap:10px;align-items:center;margin-top:6px"><button type="button" id="ttTest">Test key</button><span id="ttMsg" class="hint" style="margin:0"></span></div>
+    <label class="check"><input type="checkbox" id="showTraffic"> Show traffic flow on the map (green to red)</label>
     <h3>Show on map</h3>
     <label class="check"><input type="checkbox" id="showFuel"> ⛽ Fuel stations</label>
     <label class="check"><input type="checkbox" id="showCams"> 📷 Speed cameras (warns you when one is ahead; shows how far through an average-speed zone you are)</label>
@@ -3518,13 +3524,14 @@ function navReceive(o) {
   }
 }
 $("navOfferGo").onclick = () => {
+  if (navFaster) return takeFaster(true);
   if (!navOffer) return;
   if (role() !== "car") { toast("Directions need this phone to be a car in the convoy (⚙ Settings)"); return; }
   navOfferSeen = navOffer.ts;
   $("navOffer").style.display = "none";
   startNav({ ...navOffer, shared: false });
 };
-$("navOfferX").onclick = () => { navOfferSeen = navOffer?.ts || Date.now(); $("navOffer").style.display = "none"; };
+$("navOfferX").onclick = () => { if (navFaster) return takeFaster(false); navOfferSeen = navOffer?.ts || Date.now(); $("navOffer").style.display = "none"; };
 
 // --- the route
 function startNav(dest) {
@@ -3546,6 +3553,8 @@ function endNav(quiet) {
   nav.marker?.remove();
   document.body.classList.remove("nav");
   if (map._ready) map._ml.getSource("nav")?.setData({ type: "FeatureCollection", features: [] });
+  if (navFaster) endFasterOffer();
+  drawNavTraffic();
   map.invalidateSize?.();
   if (!quiet) toast("Navigation ended");
 }
@@ -3558,6 +3567,10 @@ async function fetchNavRoute() {
   if (!nav.on || !me || nav.fetching) return;
   nav.fetching = true;
   const dest = nav.dest;
+  if (ttKey) {
+    const tt = await ttRoute(me, dest);
+    if (tt && nav.on && nav.dest === dest) { setNavRoute(tt); nav.fetching = false; return; }
+  }
   let url = `${NAV_ROUTER}${me.lon},${me.lat};${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true`;
   if ((me.speed || 0) > 3) url += `&bearings=${Math.round(me.heading || 0) % 360},60;`;   // don't route through a U-turn
   try {
@@ -3573,7 +3586,7 @@ async function fetchNavRoute() {
   }
   nav.fetching = false;
 }
-function setNavRoute(route) {
+function setNavRoute(route, how) {
   const pts = route.geometry.coordinates.map(([lon, lat]) => ({ lat, lon }));
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1], pts[i]));
@@ -3588,8 +3601,13 @@ function setNavRoute(route) {
              quiet: /^exit (roundabout|rotary)$/.test(m.type) || m.type === "notification" };
   });
   const wasRerouting = !!nav.rt;
-  Object.assign(nav, { rt: { pts, cum, steps, total: cum[cum.length - 1], dur: route.duration }, seg: 0, along: 0, off: 0, said: {} });
-  if (nav.first) {
+  const traffic = (route.traffic || []).map(t => ({ ...t, a: cum[Math.min(t.s, cum.length - 1)], b: cum[Math.min(t.e, cum.length - 1)] }));
+  Object.assign(nav, { rt: { pts, cum, steps, total: cum[cum.length - 1], dur: route.duration, src: route.src || "osrm", delay: route.delay || 0, traffic },
+                       seg: 0, along: 0, off: 0, said: {}, checkAt: Date.now() });
+  drawNavTraffic();
+  if (how === "quiet") { for (let k = 0; k < steps.length; k++) if (steps[k].at < 400) nav.said[k + "f"] = nav.said[k + "m"] = true; }
+  else if (how === "faster") navSay("Taking the faster route. " + navText(steps[nextNavStep(0)]));
+  else if (nav.first) {
     nav.first = false;
     const k = nextNavStep(0);
     navSay(`Route to ${nav.dest.n}: ${spokenDist(nav.rt.total)}, ${fmtMins(route.duration)}. ${navText(steps[0])}` +
@@ -3727,17 +3745,15 @@ function navUpdate() {
     else if (dNext <= near && dNext > now && !nav.said[k + "m"]) { mark(["m", "f"]); navSay(`In ${spokenDist(dNext)}, ${lcFirst(what)}`); }
     else if (dNext <= far && dNext > near * 1.6 && !nav.said[k + "f"]) { mark(["f"]); navSay(`In ${spokenDist(dNext)}, ${lcFirst(what)}`); }
   }
-  // Time left: the rest of this step, plus the steps after it.
-  let cur = 0;
-  for (let j = 0; j < rt.steps.length; j++) if (rt.steps[j].at <= nav.along) cur = j;
-  const st = rt.steps, stepLen = ((st[cur + 1]?.at ?? rt.total) - st[cur].at) || 1;
-  let left = st[cur].dur * Math.max(0, 1 - (nav.along - st[cur].at) / stepLen);
-  for (let j = cur + 1; j < st.length; j++) left += st[j].dur;
+  const left = navLeft();
   const arrive = new Date(Date.now() + left * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   bar.querySelector(".ar").innerHTML = navArrow(s);
   bar.querySelector(".dist").textContent = nav.off >= 3 ? "Off route" : fmtDist(dNext);
   bar.querySelector(".ins").textContent = nav.off >= 3 ? "Finding a new route…" : navText(s);
-  bar.querySelector(".eta").textContent = `Arrive ${arrive} · ${fmtMins(left)} · ${fmtDist(rt.total - nav.along)}`;
+  const jam = rt.traffic.filter(t => t.b > nav.along).reduce((a, t) => a + (t.delay || 0), 0);
+  bar.querySelector(".eta").textContent = `Arrive ${arrive} · ${fmtMins(left)} · ${fmtDist(rt.total - nav.along)}` +
+    (rt.src === "tt" ? (jam >= 60 ? ` · 🚦 +${Math.round(jam / 60)} min traffic` : " · 🚦 clear") : "");
+  if (rt.src === "tt" && nav.off === 0 && Date.now() - nav.checkAt > 180000 && !nav.fetching && !navFaster) checkFaster();
   // The route still ahead.
   const ahead = [[me.lon, me.lat]];
   if (nav.off === 0) { const a = P[b.i], c = P[b.i + 1]; ahead[0] = [a.lon + (c.lon - a.lon) * b.t, a.lat + (c.lat - a.lat) * b.t]; }
@@ -3746,6 +3762,159 @@ function navUpdate() {
   // Keep the convoy up to date with a destination we sent (late joiners get it too).
   if (nav.dest.shared && Date.now() - navShareAt > 90000) shareDest(nav.dest);
 }
+// Time left: the rest of this step, plus the steps after it.
+function navLeft() {
+  const rt = nav.rt, st = rt.steps;
+  let cur = 0;
+  for (let j = 0; j < st.length; j++) if (st[j].at <= nav.along) cur = j;
+  const stepLen = ((st[cur + 1]?.at ?? rt.total) - st[cur].at) || 1;
+  let left = st[cur].dur * Math.max(0, 1 - (nav.along - st[cur].at) / stepLen);
+  for (let j = cur + 1; j < st.length; j++) left += st[j].dur;
+  return left;
+}
+
+// ---------- live traffic (TomTom)
+//
+// With a key, routes come from TomTom with today's traffic. Its directions are turned into the same form the
+// OSRM ones take, so the voice, arrows and re-routing work the same. Every 3 minutes the route is checked
+// again: on the same roads it quietly refreshes the times; if a different way is clearly faster it's offered,
+// and taken after 12 seconds unless you tap Keep.
+
+let ttKey = "", showTraffic = false, ttWarned = false, navFaster = null;
+try { ttKey = localStorage.getItem("ttKey") || ""; showTraffic = localStorage.getItem("showTraffic") === "1"; } catch (e) {}
+const TT_TURN = { TURN_LEFT: ["turn", "left"], TURN_RIGHT: ["turn", "right"], BEAR_LEFT: ["turn", "slight left"], BEAR_RIGHT: ["turn", "slight right"],
+  SHARP_LEFT: ["turn", "sharp left"], SHARP_RIGHT: ["turn", "sharp right"], KEEP_LEFT: ["fork", "left"], KEEP_RIGHT: ["fork", "right"],
+  STRAIGHT: ["turn", "straight"], MAKE_UTURN: ["turn", "uturn"], TRY_MAKE_UTURN: ["turn", "uturn"], FOLLOW: ["new name", "straight"],
+  SWITCH_PARALLEL_ROAD: ["new name", "straight"], SWITCH_MAIN_ROAD: ["new name", "straight"], ENTRANCE_RAMP: ["on ramp", ""],
+  ENTER_MOTORWAY: ["on ramp", ""], ENTER_FREEWAY: ["on ramp", ""], ENTER_HIGHWAY: ["on ramp", ""], TAKE_EXIT: ["off ramp", ""],
+  MOTORWAY_EXIT_LEFT: ["off ramp", "left"], MOTORWAY_EXIT_RIGHT: ["off ramp", "right"], TAKE_FERRY: ["notification", ""],
+  ROUNDABOUT_CROSS: ["roundabout", "straight"], ROUNDABOUT_LEFT: ["roundabout", "left"], ROUNDABOUT_RIGHT: ["roundabout", "right"],
+  ROUNDABOUT_BACK: ["roundabout", "uturn"], DEPART: ["depart", ""], ARRIVE: ["arrive", ""], ARRIVE_LEFT: ["arrive", "left"], ARRIVE_RIGHT: ["arrive", "right"] };
+function ttConvert(r) {
+  const pts = r.legs.flatMap(l => l.points).map(q => ({ lat: q.latitude, lon: q.longitude }));
+  const ins = r.guidance?.instructions || [];
+  const steps = ins.map((x, i) => {
+    let [type, mod] = TT_TURN[x.maneuver] || ["turn", "straight"];
+    const ang = x.turnAngleInDecimalDegrees || 0;
+    if ((type === "on ramp" || type === "off ramp") && !mod) mod = ang < -10 ? "left" : ang > 10 ? "right" : "";
+    const pi = Math.min(x.pointIndex ?? 0, pts.length - 1), nb = pts[Math.min(pi + 2, pts.length - 1)];
+    const ba = type === "depart" && nb ? bearing(pts[pi], nb) : (ang + 360) % 360;
+    return { maneuver: { type, modifier: mod || undefined, exit: x.roundaboutExitNumber, location: [x.point.longitude, x.point.latitude],
+                         bearing_before: 0, bearing_after: type === "depart" ? ba : (ang + 360) % 360 },
+             name: x.street || "", ref: (x.roadNumbers || []).join(" / "), exits: x.exitNumber || "", destinations: x.signpostText || "",
+             duration: Math.max(0, (ins[i + 1]?.travelTimeInSeconds ?? r.summary.travelTimeInSeconds) - (x.travelTimeInSeconds || 0)) };
+  });
+  if (!steps.length || steps[0].maneuver.type !== "depart") steps.unshift({ maneuver: { type: "depart", location: [pts[0].lon, pts[0].lat], bearing_before: 0,
+    bearing_after: pts[1] ? bearing(pts[0], pts[1]) : 0 }, name: "", ref: "", duration: 0 });
+  const traffic = (r.sections || []).filter(x => x.sectionType === "TRAFFIC")
+    .map(x => ({ s: x.startPointIndex, e: x.endPointIndex, cat: x.simpleCategory || "JAM", mag: x.magnitudeOfDelay ?? 0, delay: x.delayInSeconds || 0 }));
+  return { src: "tt", geometry: { coordinates: pts.map(q => [q.lon, q.lat]) }, duration: r.summary.travelTimeInSeconds,
+           delay: r.summary.trafficDelayInSeconds || 0, traffic, legs: [{ steps }] };
+}
+async function ttRoute(from, to, quietFail) {
+  const head = (me?.speed || 0) > 3 ? `&vehicleHeading=${Math.round(me.heading || 0) % 360}` : "";
+  const url = `https://api.tomtom.com/routing/1/calculateRoute/${from.lat.toFixed(6)},${from.lon.toFixed(6)}:${to.lat.toFixed(6)},${to.lon.toFixed(6)}/json` +
+              `?key=${encodeURIComponent(ttKey)}&traffic=true&travelMode=car&routeType=fastest&instructionsType=coded&language=en-GB&sectionType=traffic${head}`;
+  try {
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 12000);
+    const r = await fetch(url, { signal: ctl.signal });
+    clearTimeout(t);
+    if (!r.ok) throw new Error(r.status === 403 || r.status === 401 ? "the key wasn't accepted" : r.status === 429 ? "today's free limit is used up" : "error " + r.status);
+    const j = await r.json();
+    if (!j.routes?.length) throw new Error("no route");
+    return ttConvert(j.routes[0]);
+  } catch (e) {
+    if (!quietFail && !ttWarned) { ttWarned = true; toast(`🚦 No traffic info (${e.name === "AbortError" ? "no reply" : e.message}); using the standard route planner`); }
+    return null;
+  }
+}
+const TT_COL = (t) => t.cat === "ROAD_CLOSURE" ? "#7f0000" : t.cat === "ROAD_WORK" ? "#ff7043" : t.mag >= 3 ? "#d50000" : t.mag === 2 ? "#ff6d00" : "#ffb300";
+map.whenReady(() => {
+  const ml = map._ml;
+  ml.addSource("nav-traffic", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  ml.addLayer({ id: "nav-traffic", type: "line", source: "nav-traffic", layout: { "line-cap": "round", "line-join": "round" },
+                paint: { "line-color": ["get", "c"], "line-width": ["interpolate", ["linear"], ["zoom"], 8, 3, 16, 8] } }, ml.getLayer("x-fuel") ? "x-fuel" : undefined);
+  applyTrafficLayer();
+});
+function drawNavTraffic() {
+  const src = map._ready && map._ml.getSource("nav-traffic");
+  if (!src) return;
+  const rt = nav.on && nav.rt;
+  src.setData({ type: "FeatureCollection", features: !rt ? [] : rt.traffic.filter(t => t.e > t.s).map(t => ({ type: "Feature", properties: { c: TT_COL(t) },
+    geometry: { type: "LineString", coordinates: rt.pts.slice(t.s, t.e + 1).map(q => [q.lon, q.lat]) } })) });
+}
+// A different way, or the same roads with fresher times?
+function sameWay(route, rt) {
+  const c = route.geometry.coordinates, n = 12;
+  let near = 0;
+  for (let k = 1; k <= n; k++) {
+    const [lon, lat] = c[Math.floor((c.length - 1) * k / (n + 1))], q = { lat, lon };
+    let bd = Infinity;
+    for (let i = nav.seg; i < rt.pts.length; i += 2) { const d = distM(q, rt.pts[i]); if (d < bd) bd = d; if (bd < 60) break; }
+    if (bd < 80) near++;
+  }
+  return near >= n - 1;
+}
+async function checkFaster() {
+  nav.checkAt = Date.now();
+  const dest = nav.dest, r = await ttRoute(me, dest, true);
+  if (!r || !nav.on || nav.dest !== dest || nav.fetching) return;
+  const oldLeft = navLeft();
+  if (sameWay(r, nav.rt)) { setNavRoute(r, "quiet"); return; }
+  const save = oldLeft - r.duration;
+  if (save < Math.max(180, oldLeft * 0.08)) return;
+  navFaster = { r, until: Date.now() + 12000 };
+  const mins = Math.round(save / 60);
+  $("navOffer").querySelector("span").textContent = `🚦 Faster route: saves ${mins} min`;
+  $("navOfferGo").textContent = "Take it";
+  $("navOfferX").textContent = "Keep";
+  $("navOffer").style.display = "flex";
+  navSay(`Faster route found, saves ${mins} minutes`);
+  setTimeout(() => { if (navFaster && Date.now() >= navFaster.until) takeFaster(true); }, 12100);
+}
+function endFasterOffer() {
+  navFaster = null;
+  $("navOffer").style.display = "none";
+  $("navOfferGo").textContent = "🧭 Navigate";
+  $("navOfferX").textContent = "✕";
+}
+function takeFaster(take) {
+  const f = navFaster;
+  endFasterOffer();
+  if (take && f && nav.on) setNavRoute(f.r, "faster");
+  else if (nav.on) nav.checkAt = Date.now();
+}
+
+// The traffic-flow layer (TomTom's coloured roads).
+function applyTrafficLayer() {
+  if (!map._ready) return;
+  const ml = map._ml, on = showTraffic && !!ttKey;
+  if (ml.getLayer("x-traffic")) ml.removeLayer("x-traffic");
+  if (ml.getSource("x-traffic")) ml.removeSource("x-traffic");
+  if (!on) return;
+  ml.addSource("x-traffic", { type: "raster", tileSize: 256, maxzoom: 22, attribution: "Traffic © TomTom",
+    tiles: [`https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(ttKey)}&tileSize=256`] });
+  ml.addLayer({ id: "x-traffic", type: "raster", source: "x-traffic", paint: { "raster-opacity": 0.85 } }, ml.getLayer("nav-case") ? "nav-case" : undefined);
+}
+$("ttKey").value = ttKey;
+$("ttKey").onchange = () => { ttKey = $("ttKey").value.trim(); ttWarned = false; try { localStorage.setItem("ttKey", ttKey); } catch (e) {} $("ttMsg").textContent = ""; applyTrafficLayer(); };
+$("showTraffic").checked = showTraffic;
+$("showTraffic").onchange = () => { showTraffic = $("showTraffic").checked; try { localStorage.setItem("showTraffic", showTraffic ? "1" : "0"); } catch (e) {}
+  if (showTraffic && !ttKey) toast("Add a TomTom key first"); applyTrafficLayer(); };
+$("ttTest").onclick = async () => {
+  $("ttKey").onchange();
+  if (!ttKey) { $("ttMsg").textContent = "Paste a key first"; return; }
+  $("ttMsg").textContent = "Testing…";
+  ttWarned = true;   // report here rather than as a pop-up
+  const url = `https://api.tomtom.com/routing/1/calculateRoute/51.5074,-0.1278:51.5155,-0.0922/json?key=${encodeURIComponent(ttKey)}&traffic=true`;
+  try {
+    const r = await fetch(url);
+    $("ttMsg").textContent = r.ok ? "✅ Key works: traffic is on" : r.status === 403 || r.status === 401 ? "❌ TomTom didn't accept that key"
+      : r.status === 429 ? "⚠️ Key works, but today's free limit is used up" : "⚠️ TomTom replied with error " + r.status;
+  } catch (e) { $("ttMsg").textContent = "⚠️ No reply from TomTom (no signal?)"; }
+  ttWarned = false;
+};
+
 function navArrived() {
   if (nav.arrived) return;
   nav.arrived = true;
