@@ -5,9 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#111418">
 <title>Convoy Tracker</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/leaflet-rotate@0.2.8/dist/leaflet-rotate.js"></script>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.css">
+<script src="https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/mqtt@5.15.2/dist/mqtt.min.js"></script>
 <style>
 :root {
@@ -191,10 +190,19 @@ body:not(.tac) .tac-only, body.tac .convoy-only { display: none !important; }
 #sosPop .where { font-size: clamp(18px, 5vw, 28px); font-family: ui-monospace, Menlo, Consolas, monospace; }
 #sosPop button { font-size: 20px; font-weight: 800; padding: 14px 28px; background: #fff; color: #b71c1c; border: none; }
 #sosBar { display: none; background: #b71c1c; color: #fff; font-weight: 800; padding: 8px 12px; text-align: center; cursor: pointer; }
-.leaflet-popup-content { margin: 10px 12px; font: 14px/1.4 system-ui, sans-serif; }
-.leaflet-popup-content .g { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; }
-.leaflet-popup-content .pb { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
-.leaflet-popup-content .pb button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+.maplibregl-popup-content { padding: 10px 26px 10px 12px; font: 14px/1.4 system-ui, sans-serif; color: #15181d;
+  border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,.3); }
+.maplibregl-popup-close-button { font-size: 20px; width: 26px; height: 26px; }
+.maplibregl-popup-content .g { font-family: ui-monospace, Menlo, Consolas, monospace; font-weight: 700; }
+.maplibregl-popup-content .pb { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.maplibregl-popup-content .pb button { min-height: 32px; padding: 4px 10px; font-size: 13px; }
+.maplibregl-popup { z-index: 900; }
+/* corners for our own map buttons (compass, ☰ / 👥) */
+.lcorner { position: absolute; z-index: 800; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+.lcorner > * { pointer-events: auto; }
+.lcorner.topleft { top: 10px; left: 10px; }
+.lcorner.topright { top: 10px; right: 10px; align-items: flex-end; }
+.lm { position: absolute; }
 .rbl { position: absolute; transform: translate(-50%, -50%); white-space: nowrap; background: rgba(0,0,0,.82); color: #fff;
   font-size: 13px; font-weight: 700; padding: 3px 8px; border-radius: 6px; border: 1px solid #00e5ff; }
 /* Show/hide the top menu and the people list to give the map more room */
@@ -412,26 +420,269 @@ let phoneBatt = 255, lastSent = 0, wakeLock = null;
 
 // ---------------------------------------------------------------- map
 
-const map = L.map("map", { zoomControl: false, attributionControl: true,
-  rotate: true, bearing: 0, rotateControl: false, touchRotate: false, shiftKeyRotate: false }).setView([54.5, -2.5], 6);
+// ---------------------------------------------------------------- map engine
+//
+// The map is drawn by MapLibre from vector tiles, so road and place names stay the right way up when
+// the map turns. This small adapter offers the handful of map commands the rest of the app uses
+// (markers with HTML icons and tap-for-details cards, lines, controls, zoom and rotation), and keeps
+// the zoom numbers and rotation direction the app was written with.
+
+const STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+const RASTER_FALLBACK = { version: 8, sources: { osm: { type: "raster", tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+  tileSize: 256, maxzoom: 19, attribution: "© OpenStreetMap contributors" } }, layers: [{ id: "osm", type: "raster", source: "osm" }] };
+
+const L = (() => {
+  const TILE = 256;   // the app counts zoom like a 256-pixel-tile map; MapLibre's numbers are one lower for the same scale
+  const ll = (a) => Array.isArray(a) ? { lat: +a[0], lng: +a[1] } : { lat: +a.lat, lng: +(a.lng ?? a.lon) };
+  const openPopups = new Set();
+  class Pt {
+    constructor(x, y) { this.x = x; this.y = y; }
+    add(p) { return new Pt(this.x + p.x, this.y + p.y); }
+    divideBy(k) { return new Pt(this.x / k, this.y / k); }
+    distanceTo(p) { return Math.hypot(this.x - p.x, this.y - p.y); }
+  }
+  class Emitter {
+    on(evs, fn) { this._h = this._h || {}; for (const e of evs.split(" ")) (this._h[e] = this._h[e] || []).push(fn); return this; }
+    fire(ev, d = {}) { (this._h?.[ev] || []).forEach(f => f(d)); return this; }
+  }
+  const inMarker = (t) => t?.closest?.(".maplibregl-marker, .maplibregl-popup, .lcorner, .maplibregl-ctrl, button, #edges .edge");
+
+  class MapW extends Emitter {
+    constructor(id) {
+      super();
+      const el = typeof id === "string" ? document.getElementById(id) : id;
+      this._el = el;
+      this._bearing = 0;   // degrees the map content is turned clockwise (so heading-up is minus the heading)
+      this._queue = [];
+      const ml = this._ml = new maplibregl.Map({ container: el, style: STYLE_URL, center: [-2.5, 54.5], zoom: 5,
+        attributionControl: { compact: true }, dragRotate: false, pitchWithRotate: false, touchPitch: false, fadeDuration: 0 });
+      ml.touchZoomRotate.disableRotation();
+      ml.keyboard.disableRotation();
+      const ready = () => { if (this._ready) return; this._ready = true; this._queue.splice(0).forEach(f => f()); };
+      ml.on("load", ready);
+      // Start with the map credits folded into the ⓘ button, clear of the grid readout.
+      const fold = () => el.querySelector(".maplibregl-ctrl-attrib")?.classList.remove("maplibregl-compact-show");
+      ml.on("load", () => { fold(); setTimeout(fold, 500); });
+      // No vector map (no signal, or the tile service is down): use the plain picture map instead.
+      setTimeout(() => { if (!this._ready) { ml.setStyle(RASTER_FALLBACK); ml.once("style.load", ready); } }, 8000);
+      const at = (e) => ({ latlng: { lat: e.lngLat.lat, lng: e.lngLat.lng } });
+      ml.on("click", (e) => { if (!inMarker(e.originalEvent?.target)) this.fire("click", at(e)); });
+      ml.on("contextmenu", (e) => { if (!inMarker(e.originalEvent?.target)) this.fire("contextmenu", at(e)); });
+      // Long-press on a touch screen does what a right-click does.
+      let lp = null, sx = 0, sy = 0;
+      el.addEventListener("touchstart", (ev) => {
+        clearTimeout(lp);
+        if (ev.touches.length !== 1 || inMarker(ev.target)) return;
+        const t = ev.touches[0]; sx = t.clientX; sy = t.clientY;
+        lp = setTimeout(() => {
+          const r = el.getBoundingClientRect(), q = ml.unproject([sx - r.left, sy - r.top]);
+          this.fire("contextmenu", { latlng: { lat: q.lat, lng: q.lng } });
+        }, 600);
+      }, { passive: true });
+      el.addEventListener("touchmove", (ev) => { const t = ev.touches[0]; if (t && Math.hypot(t.clientX - sx, t.clientY - sy) > 10) clearTimeout(lp); }, { passive: true });
+      el.addEventListener("touchend", () => clearTimeout(lp), { passive: true });
+      ml.on("dragstart", () => this.fire("dragstart"));
+      ml.on("move", () => this.fire("move"));
+      ml.on("zoom", () => this.fire("zoom"));
+      ml.on("rotate", () => this.fire("rotate"));
+    }
+    whenReady(fn) { this._ready ? fn() : this._queue.push(fn); }
+    getContainer() { return this._el; }
+    getSize() { return new Pt(this._el.clientWidth, this._el.clientHeight); }
+    getCenter() { const c = this._ml.getCenter(); return { lat: c.lat, lng: c.lng }; }
+    getZoom() { return this._ml.getZoom() + 1; }
+    setZoom(z) { this._ml.easeTo({ zoom: z - 1, bearing: -this._bearing, duration: 300 }); return this; }
+    _cam(c, z, animate) {
+      const o = { center: [c.lng, c.lat], bearing: -this._bearing };
+      if (z != null) o.zoom = z - 1;
+      if (animate) this._ml.easeTo({ ...o, duration: 400 }); else this._ml.jumpTo(o);
+      return this;
+    }
+    setView(c, z, o) { return this._cam(ll(c), z ?? this.getZoom(), !!o?.animate); }
+    panTo(c, o) { return this._cam(ll(c), null, o?.animate !== false); }
+    fitBounds(b, o = {}) {
+      const pad = o.padding ? o.padding[0] : 30;
+      this._ml.fitBounds([[b.w, b.s], [b.e, b.n]], { padding: pad, maxZoom: (o.maxZoom ?? 18) - 1, bearing: -this._bearing, duration: 400 });
+      return this;
+    }
+    latLngToContainerPoint(a) { const p = ll(a), q = this._ml.project([p.lng, p.lat]); return new Pt(q.x, q.y); }
+    project(a, z) {
+      const p = ll(a), s = TILE * 2 ** z, sn = Math.sin(p.lat * Math.PI / 180);
+      return new Pt((p.lng + 180) / 360 * s, (0.5 - Math.log((1 + sn) / (1 - sn)) / (4 * Math.PI)) * s);
+    }
+    unproject(pt, z) {
+      const s = TILE * 2 ** z, n = Math.PI - 2 * Math.PI * pt.y / s;
+      return { lat: 180 / Math.PI * Math.atan(Math.sinh(n)), lng: pt.x / s * 360 - 180 };
+    }
+    setBearing(b) {
+      this._bearing = b;
+      if (!this._ml.isEasing()) this._ml.setBearing(-b);   // otherwise the next pan carries it
+      this.fire("rotate");
+    }
+    getBearing() { return this._bearing; }
+    invalidateSize() { this._ml.resize(); }
+    closePopup() { [...openPopups].forEach(p => p.remove()); }
+  }
+
+  // A marker with an HTML icon that always stays upright, with an optional tap-for-details card.
+  class Marker extends Emitter {
+    constructor(a, o = {}) {
+      super();
+      this._ll = ll(a);
+      this._o = o;
+      this._el = document.createElement("div");
+      this._el.className = "lm";
+      if (o.interactive === false) this._el.style.pointerEvents = "none";
+      this._el.style.zIndex = String(Math.round(300 + (o.zIndexOffset || 0) / 10));   // stays under the map's overlays
+      this._setIcon(o.icon);
+    }
+    _setIcon(icon) {
+      icon = icon || { html: "", iconSize: [0, 0] };
+      this._el.innerHTML = icon.html;
+      const [w, h] = icon.iconSize || [0, 0], [ax, ay] = icon.iconAnchor || [w / 2, h / 2];
+      this._el.style.width = w + "px";
+      this._el.style.height = h + "px";
+      this._offset = [w / 2 - ax, h / 2 - ay];
+      this._mk?.setOffset(this._offset);
+    }
+    addTo(map) {
+      this._map = map;
+      this._mk = new maplibregl.Marker({ element: this._el, anchor: "center", offset: this._offset,
+        rotationAlignment: "viewport", pitchAlignment: "viewport" }).setLngLat([this._ll.lng, this._ll.lat]).addTo(map._ml);
+      this._el.style.zIndex = String(Math.round(300 + (this._o.zIndexOffset || 0) / 10));
+      if (this._pop) this._mk.setPopup(this._pop);
+      return this;
+    }
+    setLatLng(a) { this._ll = ll(a); this._mk?.setLngLat([this._ll.lng, this._ll.lat]); return this; }
+    getLatLng() { return this._ll; }
+    setIcon(icon) { this._setIcon(icon); return this; }
+    bindPopup(content, opts = {}) {
+      this._pop = new maplibregl.Popup({ closeButton: true, closeOnClick: true, maxWidth: (opts.maxWidth || 280) + "px",
+                                         offset: 20, focusAfterOpen: false });
+      if (typeof content === "string") this._pop.setHTML(content);
+      this._pop.on("open", () => {
+        if (typeof content === "function") this._pop.setHTML(content(this));
+        openPopups.add(this._pop);
+        this.fire("popupopen");
+        this._map?.fire("popupopen", { popup: { getElement: () => this._pop.getElement() } });
+        if (opts.autoPan !== false) requestAnimationFrame(() => this._autoPan());
+      });
+      this._pop.on("close", () => { openPopups.delete(this._pop); this.fire("popupclose"); this._map?.fire("popupclose"); });
+      if (this._mk) this._mk.setPopup(this._pop);
+      return this;
+    }
+    // Nudge the map so an opened card fits on screen.
+    _autoPan() {
+      const pe = this._pop?.getElement(), me = this._map?._el;
+      if (!pe || !me) return;
+      const a = pe.getBoundingClientRect(), b = me.getBoundingClientRect(), pad = 16;
+      const dx = a.left < b.left + pad ? a.left - b.left - pad : a.right > b.right - pad ? a.right - b.right + pad : 0;
+      const dy = a.top < b.top + pad ? a.top - b.top - pad : a.bottom > b.bottom - pad ? a.bottom - b.bottom + pad : 0;
+      if (dx || dy) this._map._ml.panBy([dx, dy], { duration: 250 });
+    }
+    setPopupContent(h) { this._pop?.setHTML(h); return this; }
+    isPopupOpen() { return !!this._pop?.isOpen(); }
+    openPopup() { if (this._pop && this._mk && !this._pop.isOpen()) this._mk.togglePopup(); return this; }
+    remove() { this._pop?.remove(); this._mk?.remove(); this._mk = null; return this; }
+  }
+
+  let nextLine = 0;
+  class Polyline {
+    constructor(pts, o = {}) { this._pts = pts.map(ll); this._o = o; this._id = "ln" + nextLine++; }
+    _data() { return { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: this._pts.map(p => [p.lng, p.lat]) } }; }
+    addTo(map) {
+      this._map = map;
+      map.whenReady(() => {
+        if (this._gone) return;
+        const ml = map._ml, w = this._o.weight || 3;
+        const paint = { "line-color": this._o.color || "#3388ff", "line-width": w, "line-opacity": this._o.opacity ?? 1 };
+        if (this._o.dashArray) paint["line-dasharray"] = String(this._o.dashArray).split(/[ ,]+/).map(v => Math.max(0.01, +v / w));
+        ml.addSource(this._id, { type: "geojson", data: this._data() });
+        ml.addLayer({ id: this._id, type: "line", source: this._id, paint,
+                      layout: { "line-cap": this._o.lineCap || (this._o.dashArray ? "butt" : "round"), "line-join": "round" } });
+        this._added = true;
+      });
+      return this;
+    }
+    setLatLngs(pts) { this._pts = pts.map(ll); if (this._added) this._map._ml.getSource(this._id)?.setData(this._data()); return this; }
+    remove() {
+      this._gone = true;
+      if (this._added) { const ml = this._map._ml; if (ml.getLayer(this._id)) ml.removeLayer(this._id); if (ml.getSource(this._id)) ml.removeSource(this._id); }
+      this._added = false;
+      return this;
+    }
+  }
+
+  const corner = (map, pos) => {
+    let c = map._el.querySelector(".lcorner." + pos);
+    if (!c) { c = document.createElement("div"); c.className = "lcorner " + pos; map._el.appendChild(c); }
+    return c;
+  };
+  const stop = (el, evs) => evs.forEach(e => el.addEventListener(e, ev => ev.stopPropagation()));
+
+  return {
+    map: (id) => new MapW(id),
+    marker: (a, o) => new Marker(a, o),
+    divIcon: (o) => o,
+    polyline: (pts, o) => new Polyline(pts, o),
+    circleMarker: (a, o = {}) => {
+      const r = o.radius || 6, w = o.weight || 2;
+      return new Marker(a, { interactive: false, icon: { iconSize: [2 * r, 2 * r],
+        html: `<div style="width:${2 * r}px;height:${2 * r}px;box-sizing:border-box;border:${w}px solid ${o.color || "#3388ff"};border-radius:50%"></div>` } });
+    },
+    latLng: (a, b) => b === undefined ? ll(a) : { lat: +a, lng: +b },
+    latLngBounds: (pts) => {
+      const q = pts.map(ll), b = { s: Math.min(...q.map(p => p.lat)), n: Math.max(...q.map(p => p.lat)),
+                                   w: Math.min(...q.map(p => p.lng)), e: Math.max(...q.map(p => p.lng)) };
+      b.pad = (f) => { const dy = (b.n - b.s) * f, dx = (b.e - b.w) * f; return { ...b, s: b.s - dy, n: b.n + dy, w: b.w - dx, e: b.e + dx }; };
+      return b;
+    },
+    Control: { extend: (proto) => class {
+      constructor(options = {}) { this.options = options; }
+      addTo(map) { const el = proto.onAdd.call(this, map); el.classList.add("leaflet-control"); corner(map, this.options.position || "topright").appendChild(el); this._el = el; return this; }
+      getContainer() { return this._el; }
+    } },
+    control: { zoom: () => ({ addTo: (map) => map._ml.addControl(new maplibregl.NavigationControl({ showCompass: false }), "bottom-right") }) },
+    DomUtil: { create: (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; } },
+    DomEvent: { disableClickPropagation: (el) => stop(el, ["click", "dblclick", "mousedown", "touchstart", "pointerdown"]),
+                disableScrollPropagation: (el) => stop(el, ["wheel"]) },
+  };
+})();
+
+const map = L.map("map");
 const canRotate = typeof map.setBearing === "function";
-// Base maps: road, satellite imagery and topographic. The choice is remembered on this device.
+// Base maps: the vector road map; satellite imagery (keeping the road map's upright names on top); and
+// a topographic picture map. The choice is remembered on this device.
 const LAYERS = {
-  road: L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-    { maxZoom: 19, attribution: "© OpenStreetMap contributors" }),
-  sat: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    { maxZoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics" }),
-  topo: L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
-    { maxZoom: 17, attribution: "© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)" }),
+  road: null,
+  sat: { tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+         maxzoom: 19, attribution: "Imagery © Esri, Maxar, Earthstar Geographics", names: true },
+  topo: { tiles: ["a", "b", "c"].map(s => `https://${s}.tile.opentopomap.org/{z}/{x}/{y}.png`),
+          maxzoom: 17, attribution: "© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)", names: false },
 };
 let layerName = "road";
-try { layerName = LAYERS[localStorage.getItem("layer")] ? localStorage.getItem("layer") : "road"; } catch (e) {}
-LAYERS[layerName].addTo(map);
+try { layerName = localStorage.getItem("layer") in LAYERS ? localStorage.getItem("layer") : "road"; } catch (e) {}
+function applyLayer() {
+  map.whenReady(() => {
+    const ml = map._ml, style = ml.getStyle();
+    const firstNames = style.layers.find(l => l.type === "symbol")?.id;
+    for (const [k, r] of Object.entries(LAYERS)) {
+      if (!r) continue;
+      if (!ml.getSource("base-" + k)) {
+        ml.addSource("base-" + k, { type: "raster", tiles: r.tiles, tileSize: 256, maxzoom: r.maxzoom, attribution: r.attribution });
+        ml.addLayer({ id: "base-" + k, type: "raster", source: "base-" + k, layout: { visibility: "none" } }, firstNames);
+      }
+      ml.setLayoutProperty("base-" + k, "visibility", layerName === k ? "visible" : "none");
+    }
+    // The topo map has its own names printed on it, so hide the road map's.
+    for (const l of style.layers) if (l.type === "symbol") ml.setLayoutProperty(l.id, "visibility", LAYERS[layerName]?.names === false ? "none" : "visible");
+  });
+}
+applyLayer();
 function setLayer(name) {
-  if (!LAYERS[name] || name === layerName) return;
-  map.removeLayer(LAYERS[layerName]);
+  if (!(name in LAYERS) || name === layerName) return;
   layerName = name;
-  LAYERS[name].addTo(map);
+  applyLayer();
   try { localStorage.setItem("layer", name); } catch (e) {}
 }
 L.control.zoom({ position: "bottomright" }).addTo(map);
@@ -862,7 +1113,7 @@ function renderEdges() {
     return t < W ? [x0 + t, y0] : t < W + H ? [x1, y0 + t - W] : t < 2 * W + H ? [x1 - (t - W - H), y1] : [x0, y1 - (t - 2 * W - H)]; };
   // Places a dot can't go: on top of the map's buttons, the grid readout or the credits.
   const mr = map.getContainer().getBoundingClientRect();
-  const blocks = [...document.querySelectorAll("#map .leaflet-control, #gridBar")].filter(e => e.offsetParent)
+  const blocks = [...document.querySelectorAll("#map .leaflet-control, #map .maplibregl-ctrl, #gridBar")].filter(e => e.offsetParent)
     .map(e => { const r = e.getBoundingClientRect(); return [r.left - mr.left - 22, r.top - mr.top - 22, r.right - mr.left + 22, r.bottom - mr.top + 22]; });
   const free = (t) => { const [x, y] = fromT(t); return !blocks.some(([a, b, c, d]) => x > a && x < c && y > b && y < d); };
 
