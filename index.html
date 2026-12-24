@@ -274,6 +274,8 @@ body.trk #gridBar { display: none; }
 #trkTime { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 120px; }
 body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-marker .tp { opacity: .25; }
 .ghost .c { border-style: dashed !important; box-shadow: 0 0 0 3px rgba(255,255,255,.7), 0 1px 6px rgba(0,0,0,.6); }
+#offBar { height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; margin-top: 10px; }
+#offBar div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
@@ -390,6 +392,20 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     <button id="btnWptShow">Show on map</button>
     <button id="btnWptCancel">Cancel</button>
     <button class="primary" id="btnWptSend">Send to convoy</button>
+  </div>
+</dialog>
+
+<dialog id="dlgOffline">
+  <h2>⬇ Offline map</h2>
+  <p class="hint" style="margin-top:0">Saves the road map for the area on screen (zoom out first to include more), so it works with no
+    signal. Satellite and topo maps still need signal. Anything you've already looked at is kept too.</p>
+  <p id="offInfo"></p>
+  <div id="offBar"><div></div></div>
+  <p class="hint" id="offStatus"></p>
+  <div class="row">
+    <button id="btnOffClear" style="margin-right:auto;color:var(--bad)">Clear offline maps</button>
+    <button id="btnOffClose">Close</button>
+    <button class="primary" id="btnOffGo">Download</button>
   </div>
 </dialog>
 
@@ -2986,7 +3002,89 @@ function openTracks() {
   trackDirty = true;
   setReplay(1);
 }
-function openOffline() { toast("Offline map: coming next"); }
+// ---------- offline maps
+//
+// sw.js keeps the app and map tiles on the phone. "Download" fetches every road-map tile for the area on
+// screen (zoom levels 0-14; the map draws closer zooms from those) plus the fonts and icons, straight into
+// the same store the service worker serves from when there is no signal.
+
+const OFF_MAX_TILES = 6000, OFF_MAX_Z = 14, OFF_KB_PER_TILE = 35;
+if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(() => {});
+let offRun = null;
+
+function tilesForView() {
+  const b = map._ml.getBounds(), out = [];
+  const tx = (lon, z) => Math.floor((lon + 180) / 360 * 2 ** z);
+  const ty = (lat, z) => { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z); };
+  for (let z = 0; z <= OFF_MAX_Z; z++) {
+    const x0 = tx(b.getWest(), z), x1 = tx(b.getEast(), z), y0 = ty(b.getNorth(), z), y1 = ty(b.getSouth(), z);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push([z, x, y]);
+  }
+  return out;
+}
+function offExtras() {
+  // Fonts (the common character ranges) and map icons, so labels draw offline too.
+  const st = map._ml.getStyle(), urls = [];
+  const fonts = new Set();
+  for (const l of st.layers) { const f = l.layout?.["text-font"]; if (Array.isArray(f) && f.every(x => typeof x === "string")) fonts.add(f.join(",")); }
+  if (st.glyphs) for (const f of fonts) for (const r of ["0-255", "256-511", "8192-8447"]) urls.push(st.glyphs.replace("{fontstack}", encodeURIComponent(f)).replace("{range}", r));
+  if (typeof st.sprite === "string") for (const sfx of [".json", ".png", "@2x.json", "@2x.png"]) urls.push(st.sprite + sfx);
+  return urls;
+}
+async function offStatus() {
+  let used = "";
+  try { const e = await navigator.storage.estimate(); used = `Space used on this phone: ${(e.usage / 1048576).toFixed(0)} MB.`; } catch (e) {}
+  $("offStatus").textContent = used;
+}
+function openOffline() {
+  const src = map._ready && map._ml.getSource("openmaptiles");
+  if (!src?.tiles?.length) { toast("The road map isn't loaded, so there's nothing to save yet"); return; }
+  const n = tilesForView().length, mb = n * OFF_KB_PER_TILE / 1024;
+  $("offInfo").innerHTML = n > OFF_MAX_TILES
+    ? `This area needs <b>${n.toLocaleString()}</b> tiles: too big. Zoom in a little, or download it in parts (limit ${OFF_MAX_TILES.toLocaleString()}).`
+    : `This area: <b>${n.toLocaleString()} tiles</b>, about <b>${mb < 1 ? "<1" : Math.round(mb)} MB</b>.`;
+  $("btnOffGo").disabled = n > OFF_MAX_TILES || !!offRun;
+  $("offBar").firstElementChild.style.width = offRun ? $("offBar").firstElementChild.style.width : "0";
+  offStatus();
+  $("dlgOffline").showModal();
+}
+$("btnOffGo").onclick = async () => {
+  const tmpl = map._ml.getSource("openmaptiles").tiles[0];
+  const urls = [...offExtras(), ...tilesForView().map(([z, x, y]) => tmpl.replace("{z}", z).replace("{x}", x).replace("{y}", y))];
+  try { await navigator.storage.persist?.(); } catch (e) {}
+  const cache = await caches.open("tiles-v1");
+  offRun = { done: 0, failed: 0, stop: false };
+  $("btnOffGo").disabled = true;
+  let i = 0;
+  const worker = async () => {
+    while (i < urls.length && !offRun.stop) {
+      const u = urls[i++];
+      try {
+        if (!(await cache.match(u))) { const r = await fetch(u); if (r.ok) await cache.put(u, r); else offRun.failed++; }
+      } catch (e) { offRun.failed++; }
+      offRun.done++;
+      if (offRun.done % 10 === 0 || offRun.done === urls.length) {
+        $("offBar").firstElementChild.style.width = (100 * offRun.done / urls.length) + "%";
+        $("offStatus").textContent = `Saved ${offRun.done.toLocaleString()} of ${urls.length.toLocaleString()}` + (offRun.failed ? ` (${offRun.failed} failed)` : "");
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  const r = offRun;
+  offRun = null;
+  $("btnOffGo").disabled = false;
+  toast(r.failed ? `Offline map saved, but ${r.failed} pieces failed. Try again with signal.` : "✅ Offline map saved for this area");
+  offStatus();
+};
+$("btnOffClose").onclick = () => $("dlgOffline").close();
+$("btnOffClear").onclick = async () => {
+  if (!confirm("Remove all saved maps from this phone?")) return;
+  if (offRun) offRun.stop = true;
+  await caches.delete("tiles-v1");
+  $("offBar").firstElementChild.style.width = "0";
+  toast("Offline maps cleared");
+  offStatus();
+};
 function startLos() { toast("Line of sight: coming next"); }
 
 // ---------- incoming tactical data, and the once-a-second jobs
