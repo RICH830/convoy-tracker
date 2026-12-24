@@ -241,22 +241,25 @@ body.avgz #avgBar { display: flex; }
 #avgBar.over .avg { background: #c62828; }
 #avgBar .v { font-size: 24px; font-weight: 900; line-height: 1; }
 #avgBar .l { font-size: 11px; opacity: .9; }
-/* find fuel */
-#fuelList { max-height: 52vh; overflow-y: auto; margin-top: 8px; }
-.frow { display: flex; gap: 10px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
-.frow .ic { width: 34px; height: 34px; flex: none; border-radius: 50%; background: #00796b; color: #fff; display: grid; place-items: center; font-size: 17px; }
-.frow .t { flex: 1; min-width: 0; }
-.frow .t b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.frow .t small { color: var(--muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.frow .r { text-align: right; white-space: nowrap; }
-.frow .r b { display: block; font-size: 17px; }
-.frow .r small { color: var(--muted); }
-.frow.open { background: var(--bg); }
-.fact { display: flex; gap: 6px; padding: 6px 4px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
-.fact button { flex: 1; min-height: 40px; }
-.fopts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; font-size: 14px; color: var(--muted); }
-.fopts label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
-.fopts select { font: inherit; min-height: 34px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); padding: 2px 6px; }
+/* find fuel: pins on the map */
+#fuelBar { display: none; position: absolute; left: 8px; right: 8px; bottom: 12px; z-index: 860; background: var(--panel); color: var(--text);
+  border-radius: 14px; box-shadow: var(--shadow); padding: 8px 10px; gap: 8px; align-items: center; }
+body.fuelmode #fuelBar { display: flex; }
+body.fuelmode #speedo, body.fuelmode #btnMe { display: none !important; }
+#fuelBar .t { flex: 1; min-width: 0; }
+#fuelBar .t b { display: block; font-size: 15px; }
+#fuelBar .t small { display: block; color: var(--muted); font-size: 12px; }
+#fuelBar select { font: inherit; min-height: 38px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); padding: 2px 6px; }
+#fuelBar button { min-height: 38px; }
+.fpin { position: absolute; transform: translate(-50%, -100%); display: flex; align-items: center; gap: 4px; padding: 3px 9px 3px 4px; border-radius: 16px;
+  background: #00796b; color: #fff; font-size: 13px; font-weight: 800; white-space: nowrap; box-shadow: 0 2px 6px rgba(0,0,0,.45); border: 2px solid #fff; cursor: pointer; }
+.fpin::after { content: ""; position: absolute; left: 50%; bottom: -8px; margin-left: -6px; border: 6px solid transparent; border-top-color: #fff; border-bottom: 0; }
+.fpin b.s, body.fuelfar .fpin b:not(.s) { display: none; }
+body.fuelfar .fpin b.s { display: inline; }
+body.fuelfar .fpin { font-size: 12px; padding: 2px 7px 2px 3px; }
+.fpin i { font-style: normal; background: rgba(255,255,255,.92); color: #333; border-radius: 9px; padding: 0 6px; font-size: 11px; font-weight: 700; }
+.fpin span { width: 22px; height: 22px; border-radius: 50%; background: rgba(255,255,255,.95); display: grid; place-items: center; font-size: 13px; }
+.fpin.quick { background: #2e7d32; } .fpin.mid { background: #ef6c00; } .fpin.far { background: #616161; } .fpin.near { background: #00796b; }
 #navBar .btns { display: grid; grid-template-columns: auto auto; gap: 6px; }
 #navBar #navEnd { grid-column: 1 / span 2; }
 #navOffer { display: none; background: #e8f5e9; color: #1b5e20; padding: 8px 12px; gap: 8px; align-items: center; font-weight: 600; }
@@ -442,6 +445,9 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
   <div id="edges"></div>
   <button id="btnMe" aria-label="Re-centre on me"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round">
     <circle cx="12" cy="12" r="6.5"/><circle class="c" cx="12" cy="12" r="2.2" stroke="none"/><path d="M12 1.5v3.5M12 19v3.5M1.5 12H5M19 12h3.5"/></svg></button>
+  <div id="fuelBar"><div class="t"></div>
+    <select id="fuelMax" aria-label="Most time off route"><option value="300">≤ 5 min</option><option value="600" selected>≤ 10 min</option><option value="900">≤ 15 min</option></select>
+    <button id="fuelDone" class="primary">Done</button></div>
   <div id="speedo" class="convoy-only" aria-live="off"><div class="sp"><b>0</b><span>mph</span></div><div class="lim"></div></div>
   <div id="gridBar" class="tac-only">
     <button id="btnGrid" title="Grid reference at the crosshair. Tap to copy.">—</button>
@@ -513,17 +519,6 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
   <label class="check"><input type="checkbox" id="navShare" checked> Send the destination to the convoy</label>
   <p class="hint" style="margin-top:2px">Directions need signal to plan the route; they keep going through short gaps.</p>
   <div class="row"><button id="navClose">Close</button></div>
-</dialog>
-
-<dialog id="dlgFuel">
-  <h2 id="fuelTitle">⛽ Find fuel</h2>
-  <div class="fopts">
-    <span id="fuelFor"></span>
-    <label>Up to <select id="fuelMax"><option value="300">5 min</option><option value="600" selected>10 min</option><option value="900">15 min</option></select> off route</label>
-  </div>
-  <div id="fuelList"></div>
-  <p class="hint" id="fuelNote"></p>
-  <div class="row"><button id="fuelClose">Close</button></div>
 </dialog>
 
 <dialog id="dlgLos">
@@ -775,6 +770,8 @@ const L = (() => {
       ml.on("dragstart", () => this.fire("dragstart"));
       ml.on("move", () => this.fire("move"));
       ml.on("zoom", () => this.fire("zoom"));
+      ml.on("moveend", () => this.fire("moveend"));
+      ml.on("zoomend", () => this.fire("zoomend"));
       ml.on("rotate", () => this.fire("rotate"));
     }
     whenReady(fn) { this._ready ? fn() : this._queue.push(fn); }
@@ -2575,7 +2572,8 @@ function mkPopupHtml(m) {
          (canEdit ? `<button data-a="edit" data-id="${m.id}">Edit</button>` : "") + `</div>`;
 }
 map.on("popupopen", (e) => {
-  e.popup.getElement()?.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => {
+  // Only tactical-marker cards (their buttons carry the marker's id); other cards wire their own buttons.
+  e.popup.getElement()?.querySelectorAll("button[data-a][data-id]").forEach(b => b.onclick = () => {
     const m = tacMarkers.get(b.dataset.id);
     if (!m) return;
     if (b.dataset.a === "rb") rbFromMe(L.latLng(m.la, m.lo));
@@ -3984,26 +3982,39 @@ const setFuelPref = (v) => { myFuel = v; try { localStorage.setItem("myFuel", v)
 setFuelPref(myFuel);
 $("fuelSeg").onclick = (e) => { const v = e.target.closest("button")?.dataset.v; if (v) setFuelPref(v); };
 const TRUCK_ONLY = /\b(AS ?24|truck ?stop|keyfuels|uk fuels|fuelgenie|diesel ?direct)\b/i;
-let fuelRes = [], fuelOpen = -1;
+let fuelRes = [], fuelPins = [], fuelOn = false;
+const FUEL_FRAME = 6;
 
+// Find fuel shows the stations as pins on the map, labelled with the time each adds to the route (or the
+// distance, when not navigating). Tap a pin for its card; Done (or adding a stop) goes back to following you.
 function openFuel() {
   if (!ttKey) { toast("⛽ Find fuel uses TomTom: add your key in ⚙ Settings → Map → Live traffic"); return; }
   if (!me) { toast("Waiting for GPS…"); return; }
-  $("dlgFuel").showModal();
+  fuelOn = true;
+  document.body.classList.add("fuelmode");
+  setFollow(false, true);
   searchFuel();
 }
-$("navFuel").onclick = openFuel;
-$("fuelClose").onclick = () => $("dlgFuel").close();
+function closeFuel(refollow = true) {
+  fuelOn = false;
+  document.body.classList.remove("fuelmode");
+  fuelPins.forEach(m => m.remove());
+  fuelPins = [];
+  document.body.classList.remove("fuelfar");
+  map.closePopup?.();
+  if (refollow && me) { setFollow(true); map.setView([me.lat, me.lon], Math.max(map.getZoom(), nav.on ? 16 : 14)); }
+}
+$("navFuel").onclick = () => fuelOn ? closeFuel() : openFuel();
+$("fuelDone").onclick = () => closeFuel();
 $("fuelMax").onchange = () => searchFuel();
 
 async function searchFuel() {
   const along = nav.on && nav.rt && nav.off === 0;
-  $("fuelTitle").textContent = along ? "⛽ Fuel along your route" : "⛽ Fuel near you";
-  $("fuelMax").parentElement.style.display = along ? "" : "none";
-  $("fuelFor").textContent = myFuel === "any" ? "" : `Selling ${myFuel.toLowerCase()} ·`;
-  $("fuelList").innerHTML = `<p class="hint">Looking…</p>`;
-  $("fuelNote").textContent = "";
-  fuelOpen = -1;
+  const msg = $("fuelBar").querySelector(".t");
+  $("fuelMax").style.display = along ? "" : "none";
+  msg.innerHTML = `<b>⛽ Looking for fuel…</b>`;
+  fuelPins.forEach(m => m.remove());
+  fuelPins = [];
   const k = encodeURIComponent(ttKey);
   let list;
   try {
@@ -4021,10 +4032,12 @@ async function searchFuel() {
       list = (await r.json()).results || [];
     }
   } catch (e) {
-    $("fuelList").innerHTML = `<p class="hint">${e.message === "403" || e.message === "401" ? "TomTom didn't accept the key." :
-      e.message === "429" ? "Today's free TomTom limit is used up." : "Couldn't search (no signal?)."}</p>`;
+    if (!fuelOn) return;
+    msg.innerHTML = `<b>⛽ ${e.message === "403" || e.message === "401" ? "TomTom didn't accept the key" :
+      e.message === "429" ? "Today's free TomTom limit is used up" : "Couldn't search (no signal?)"}</b>`;
     return;
   }
+  if (!fuelOn) return;
   fuelRes = list.map(x => {
     const q = { lat: x.position.lat, lon: x.position.lon };
     let ahead = null;
@@ -4040,32 +4053,63 @@ async function searchFuel() {
   }).filter(f => !TRUCK_ONLY.test(f.name + " " + (f.brand || "")))
     .filter(f => myFuel === "any" || !f.fuels.length || f.fuels.includes(myFuel))
     .sort((a, b) => along ? a.ahead - b.ahead : a.dist - b.dist);
-  renderFuel(along);
+  const what = myFuel === "any" ? "" : myFuel.toLowerCase() + " ";
+  msg.innerHTML = !fuelRes.length ? `<b>⛽ No ${what}stations found</b><small>${along ? "Try allowing more time off route" : "Nothing within 10 miles"}</small>`
+    : `<b>⛽ ${fuelRes.length} ${what}station${fuelRes.length > 1 ? "s" : ""} ${along ? "on your route" : "near you"}</b>` +
+      `<small>${fuelRes.length > FUEL_FRAME ? `Next ${FUEL_FRAME} shown · ` : ""}tap one to stop there</small>`;
+  fuelRes.forEach((f, i) => fuelPins.push(fuelPin(f, along)));
+  setTimeout(declutterFuel, 600);
+  // Frame you and the next few stations (the ones you'd actually stop at); pan or zoom out for the rest.
+  if (fuelRes.length) {
+    const b = L.latLngBounds([[me.lat, me.lon], ...fuelRes.slice(0, FUEL_FRAME).map(f => [f.lat, f.lon])]);
+    map.fitBounds(b.pad(0.2), { padding: [125, 125], maxZoom: 15 });   // room for the labels
+  }
 }
-function renderFuel(along) {
-  if (!fuelRes.length) {
-    $("fuelList").innerHTML = `<p class="hint">No ${myFuel === "any" ? "" : myFuel.toLowerCase() + " "}stations found${along ? " within that time off the route" : " within 10 miles"}.</p>`;
+const fuelLabel = (f, along) => along ? (f.detour == null ? "?" : f.detour < 45 ? "On route" : "+" + Math.round(f.detour / 60) + " min") : fmtDist(f.dist);
+const fuelTone = (f, along) => !along ? "near" : f.detour == null ? "far" : f.detour < 150 ? "quick" : f.detour < 330 ? "mid" : "far";
+function fuelPin(f, along) {
+  const short = along ? (f.detour == null ? "?" : f.detour < 45 ? "✓" : "+" + Math.round(f.detour / 60) + "m") : fmtDist(f.dist).replace(" mi", "mi");
+  const html = `<div class="fpin ${fuelTone(f, along)}"><span>⛽</span><b>${esc(fuelLabel(f, along))}</b><b class="s">${esc(short)}</b><i hidden></i></div>`;
+  const m = L.marker([f.lat, f.lon], { zIndexOffset: 600, icon: L.divIcon({ className: "", html, iconSize: [0, 0], iconAnchor: [0, 0] }) }).addTo(map);
+  m.bindPopup(() => `<b>⛽ ${esc(f.name)}</b><br>${esc(f.where || "")}${f.fuels.length ? `<br><span style="color:#666">${esc(f.fuels.join(", "))}</span>` : ""}` +
+    `<br>${along ? `<b>${esc(fuelLabel(f, along))}</b>${f.detour >= 45 ? " off route" : ""} · in ${fmtDist(f.ahead)}` : `${fmtDist(f.dist)} away`}` +
+    (m._cl ? `<br><span style="color:#666">+${m._cl} more station${m._cl > 1 ? "s" : ""} right here: zoom in to pick</span>` : "") +
+    `<div class="pb">${nav.on ? `<button data-a="stop" class="primary">🧭 Add as a stop</button>` : `<button data-a="go" class="primary">🧭 Go here</button>`}` +
+    `<button data-a="pin">📍 Send to convoy</button></div>`, { maxWidth: 260 });
+  m.on("popupopen", () => {
+    // A stack: zoom in to split it, unless we're already close (stations on the same forecourt never split).
+    if (m._cl && map.getZoom() < 15) { map.closePopup?.(); map.setView([f.lat, f.lon], Math.min(map.getZoom() + 2, 16)); return; }
+    m._pop?.getElement()?.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => fuelAction(b.dataset.a, f));
+  });
+  return m;
+}
+// Pins that would sit on top of each other: show the quickest stop, with "2 more" on it. Re-done as you zoom.
+function declutterFuel() {
+  if (!fuelOn || !fuelPins.length) return;
+  document.body.classList.toggle("fuelfar", map.getZoom() < 12);
+  const score = (i) => fuelRes[i].detour ?? fuelRes[i].dist;
+  const shown = [];
+  for (const i of fuelPins.map((_, i) => i).sort((a, b) => score(a) - score(b))) {
+    const m = fuelPins[i], el = m._el;
+    if (!el) continue;
+    const q = map.latLngToContainerPoint(m.getLatLng());
+    const w = map.getZoom() < 12 ? 66 : 92;
+    const host = shown.find(x => Math.abs(x.q.x - q.x) < w && Math.abs(x.q.y - q.y) < 34);
+    if (host) { host.n++; el.style.display = "none"; m._cl = 0; } else { shown.push({ m, q, n: 0 }); el.style.display = ""; }
+  }
+  for (const x of shown) { x.m._cl = x.n; const b = x.m._el.querySelector(".fpin i"); if (b) { b.textContent = x.n ? `${x.n} more` : ""; b.hidden = !x.n; } }
+}
+map.on("moveend", () => { if (fuelOn) declutterFuel(); });
+
+function fuelAction(a, f) {
+  const label = ("⛽ " + f.name).slice(0, 18);
+  if (a === "pin") {
+    if (role() === "car") { sendWaypoint(true, f.lat, f.lon, label); toast(`📍 Sent ${f.name} to the convoy`); } else toast("Only a car can drop the convoy pin");
+    map.closePopup?.();
     return;
   }
-  $("fuelList").innerHTML = fuelRes.map((f, i) => {
-    const right = along ? `<b>${f.detour == null ? "–" : f.detour < 45 ? "On route" : "+" + Math.round(f.detour / 60) + " min"}</b><small>in ${fmtDist(f.ahead)}</small>`
-                        : `<b>${fmtDist(f.dist)}</b><small>${POINTS[Math.round(bearing(me, f) / 45) % 8]}</small>`;
-    const row = `<div class="frow${i === fuelOpen ? " open" : ""}" data-i="${i}"><div class="ic">⛽</div>
-      <div class="t"><b>${esc(f.name)}</b><small>${esc(f.where || "")}${f.fuels.length ? " · " + esc(f.fuels.join(", ")) : ""}</small></div><div class="r">${right}</div></div>`;
-    const acts = i !== fuelOpen ? "" : `<div class="fact">${nav.on ? `<button class="primary" data-a="stop">🧭 Add as a stop</button>` : `<button class="primary" data-a="go">🧭 Go here</button>`}` +
-      `<button data-a="pin">📍 Send to convoy</button><button data-a="show">🗺 Show</button></div>`;
-    return row + acts;
-  }).join("");
-  $("fuelNote").textContent = (along ? "Time off route is the extra time the stop adds, with traffic. " : "") + "Prices aren't available with a free TomTom key.";
-}
-$("fuelList").onclick = (e) => {
-  const a = e.target.closest("button[data-a]")?.dataset.a;
-  const along = nav.on && nav.rt && nav.off === 0;
-  if (!a) { const r = e.target.closest(".frow"); if (r) { fuelOpen = +r.dataset.i === fuelOpen ? -1 : +r.dataset.i; renderFuel(along); } return; }
-  const f = fuelRes[fuelOpen];
-  if (!f) return;
-  $("dlgFuel").close();
-  const label = ("⛽ " + f.name).slice(0, 18);
+  closeFuel(false);
+  document.body.classList.remove("fuelfar");
   if (a === "stop") {
     nav.via = { lat: f.lat, lon: f.lon, n: f.name };
     nav.viaMarker?.remove();
@@ -4073,10 +4117,10 @@ $("fuelList").onclick = (e) => {
     nav.rerouteAt = Date.now(); nav.rt = null;
     toast(`⛽ Stopping at ${f.name} on the way`);
     fetchNavRoute().then(() => { if (nav.rt) navSay(`Added a stop at ${f.name}. ${navText(nav.rt.steps[nextNavStep(0)])}`); });
-  } else if (a === "go") chooseDest({ lat: f.lat, lon: f.lon, n: f.name, sub: f.where });
-  else if (a === "pin") { if (role() === "car") sendWaypoint(true, f.lat, f.lon, label); else toast("Only a car can drop the convoy pin"); }
-  else { setFollow(false, true); map.setView([f.lat, f.lon], 16); }
-};
+  } else chooseDest({ lat: f.lat, lon: f.lon, n: f.name, sub: f.where });
+  setFollow(true);
+  map.setView([me.lat, me.lon], 16);
+}
 
 function navArrived() {
   if (nav.arrived) return;
@@ -4599,6 +4643,7 @@ function tacTick() {
   const t = Date.now();
   recordTracks();
   checkCams();
+  if ((poiOpt.cams || poiOpt.fuel) && t - (tacTick.camAt || 0) > 30000) { tacTick.camAt = t; loadCams(); }   // keep cameras loaded round you as you drive
   navUpdate();
   updateSpeedo();
   if (themePref === "auto" && t - themeCheckAt > 60000) { themeCheckAt = t; applyTheme(); }
