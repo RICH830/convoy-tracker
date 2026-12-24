@@ -3896,6 +3896,16 @@ function applyTrafficLayer() {
     tiles: [`https://api.tomtom.com/traffic/map/4/tile/flow/relative0/{z}/{x}/{y}.png?key=${encodeURIComponent(ttKey)}&tileSize=256`] });
   ml.addLayer({ id: "x-traffic", type: "raster", source: "x-traffic", paint: { "raster-opacity": 0.85 } }, ml.getLayer("nav-case") ? "nav-case" : undefined);
 }
+// A setup link (…/#ttkey=KEY) fills the key in on this phone. The part after # never leaves the phone,
+// and it's removed from the address straight away so it isn't left in the history or shared by accident.
+(() => {
+  const m = location.hash.match(/(?:^#|&)ttkey=([A-Za-z0-9_-]{16,64})/);
+  if (!m) return;
+  ttKey = m[1];
+  try { localStorage.setItem("ttKey", ttKey); } catch (e) {}
+  window.history.replaceState(null, "", location.pathname + location.search);   // (the chat log is called "history" too)
+  setTimeout(() => toast("🚦 TomTom key saved on this phone: live traffic is on"), 1500);
+})();
 $("ttKey").value = ttKey;
 $("ttKey").onchange = () => { ttKey = $("ttKey").value.trim(); ttWarned = false; try { localStorage.setItem("ttKey", ttKey); } catch (e) {} $("ttMsg").textContent = ""; applyTrafficLayer(); };
 $("showTraffic").checked = showTraffic;
