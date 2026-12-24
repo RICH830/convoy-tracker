@@ -225,6 +225,26 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
   color: #fff; font-size: 10px; font-weight: 700; padding: 0 4px; border-radius: 5px; }
 .edge.lost { opacity: .55; }
 .edge.sos .d { animation: sospulse 1s infinite; }
+/* drawing tools, routes */
+.moresel { font: inherit; padding: 7px 8px; min-height: 40px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); color: var(--text); }
+#drawBar { display: none; position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 850; gap: 6px;
+  align-items: center; background: rgba(0,0,0,.85); color: #fff; padding: 6px 8px; border-radius: 12px; max-width: calc(100% - 140px);
+  flex-wrap: wrap; justify-content: center; font-size: 13px; font-weight: 600; box-shadow: var(--shadow); }
+#drawBar button { min-height: 32px; padding: 3px 10px; font-size: 13px; }
+#drawBar #drDone { background: var(--accent); border-color: var(--accent); color: #fff; }
+#drawBar #drDone:disabled { opacity: .4; }
+.rpt { width: 22px; height: 22px; border-radius: 50%; background: var(--c); border: 2px solid #fff; color: #fff; font-size: 11px;
+  font-weight: 800; display: grid; place-items: center; box-shadow: 0 1px 3px rgba(0,0,0,.5); box-sizing: border-box; }
+#routeBar { display: none; align-items: center; gap: 10px; padding: 8px 12px; background: var(--panel); border-top: 1px solid var(--line); }
+#routeBar .t { flex: 1; min-width: 0; }
+#routeBar .t b { font-size: 16px; }
+#routeBar .t div { color: var(--muted); font-size: 13px; }
+#routeBar .d { font-size: 18px; font-weight: 700; white-space: nowrap; }
+#routeBar button { min-height: 34px; padding: 4px 10px; }
+.swatches { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
+.swatches button { width: 34px; height: 34px; min-height: 0; padding: 0; border-radius: 50%; background: var(--c); border: 3px solid transparent; }
+.swatches button.on { border-color: var(--text); }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
@@ -239,6 +259,17 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
   <button id="btnView" title="Switch between following you and showing everyone">Fit all</button>
   <button id="btnAlert" class="convoy-only" title="Tell the convoy you need to stop">Need stop</button>
   <button id="btnMsg" title="Send a message to the convoy">💬 Message</button>
+  <select id="moreSel" class="moresel" aria-label="More tools">
+    <option value="">⋯ More</option>
+    <option value="draw:line" class="drawopt">✏️ Draw a line</option>
+    <option value="draw:area" class="drawopt">⬠ Draw an area</option>
+    <option value="draw:circle" class="drawopt">◯ Draw a circle</option>
+    <option value="draw:rect" class="drawopt">▭ Draw a rectangle</option>
+    <option value="draw:route" class="drawopt">🧭 Plan a route</option>
+    <option value="tracks">⏱ Tracks &amp; replay</option>
+    <option value="offline">⬇ Offline map</option>
+    <option value="los">⛰ Line of sight</option>
+  </select>
   <button id="btnWpt" class="convoy-only" title="Drop a waypoint for the convoy">📍 Pin</button>
   <button id="btnSettings" aria-label="Settings">⚙</button>
   <div id="tacBar" class="tac-only">
@@ -258,12 +289,18 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
 <div id="sosBar"></div>
 <div id="banner"></div>
 <div id="map"><div id="placeHint">Tap the map to drop the pin</div>
+  <div id="drawBar"><span id="drawMsg"></span><button id="drUndo">Undo</button><button id="drDone">Done</button><button id="drCancel">Cancel</button></div>
   <div id="xhair" class="tac-only"></div>
   <div id="edges"></div>
   <div id="gridBar" class="tac-only">
     <button id="btnGrid" title="Grid reference at the crosshair. Tap to copy.">—</button>
     <button id="btnGridFmt" title="Change grid format">MGRS</button>
   </div>
+</div>
+<div id="routeBar">
+  <div class="t"><b></b><div></div></div>
+  <div class="d"></div>
+  <button id="btnRouteStop">Stop</button>
 </div>
 <div id="wptBar" title="Rename, show or clear the waypoint">
   <div class="ic"></div>
@@ -310,6 +347,21 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
     <button id="btnWptShow">Show on map</button>
     <button id="btnWptCancel">Cancel</button>
     <button class="primary" id="btnWptSend">Send to convoy</button>
+  </div>
+</dialog>
+
+<dialog id="dlgDraw">
+  <h2 id="drTitle">New drawing</h2>
+  <label for="drName">Name</label>
+  <input id="drName" maxlength="20" autocomplete="off">
+  <label>Colour</label>
+  <div class="swatches" id="drColors"></div>
+  <label class="check" id="drFenceRow"><input type="checkbox" id="drFence"> Alert when anyone enters or leaves</label>
+  <p class="hint" id="drInfo"></p>
+  <div class="row">
+    <button id="btnDrDel" style="margin-right:auto;color:var(--bad)">Delete</button>
+    <button id="btnDrCancel">Cancel</button>
+    <button class="primary" id="btnDrSave">Share</button>
   </div>
 </dialog>
 
@@ -522,6 +574,14 @@ const L = (() => {
     getBearing() { return this._bearing; }
     invalidateSize() { this._ml.resize(); }
     closePopup() { [...openPopups].forEach(p => p.remove()); }
+    // A card at a point on the map (not attached to a marker). Returns its element once open.
+    openPopupAt(a, html) {
+      const p = ll(a), pop = new maplibregl.Popup({ closeButton: true, closeOnClick: true, maxWidth: "280px", focusAfterOpen: false });
+      pop.on("open", () => { openPopups.add(pop); this.fire("popupopen", { popup: { getElement: () => pop.getElement() } }); });
+      pop.on("close", () => { openPopups.delete(pop); this.fire("popupclose"); });
+      pop.setLngLat([p.lng, p.lat]).setHTML(html).addTo(this._ml);
+      return pop.getElement();
+    }
   }
 
   // A marker with an HTML icon that always stays upright, with an optional tap-for-details card.
@@ -1254,6 +1314,7 @@ function applyRole() {
   $("btnWpt").style.display = r === "car" ? "" : "none";
   if (r !== "car" && placing) setPlacing(false);
   for (const id of ["btnMk"]) $(id).style.display = r === "viewer" ? "none" : "";
+  document.querySelectorAll("#moreSel .drawopt").forEach(o => { o.hidden = o.disabled = r === "viewer"; });
   for (const id of ["tacStatus", "btnSos"]) $(id).style.display = r === "car" ? "" : "none";
   setFollow(follow);
 }
@@ -2200,6 +2261,9 @@ function renderTac() {
       if (m.html !== html) { m.lm.setIcon(L.divIcon({ className: "", html, iconSize: [34, 34], iconAnchor: [17, 17] })); m.html = html; }
     }
   }
+  renderDrawings();
+  routeStep();
+  checkFences();
   renderSos();
 }
 
@@ -2381,10 +2445,345 @@ $("btnSos").onclick = () => {
   if (confirm("Send an SOS with your location to everyone?")) setSos(true);
 };
 
+// ---------- drawings, routes and geofences
+//
+// Lines, areas, circles, rectangles and routes drawn on the map and shared with everyone (newest edit
+// wins, like markers). A closed shape can be a geofence: every device warns when anyone goes in or out.
+// A route can be followed: the bar under the map shows the next point, its distance and bearing.
+
+const DRAW_COLORS = ["#e53935", "#1e88e5", "#43a047", "#fb8c00", "#8e24aa", "#00acc1", "#fdd835", "#212121"];
+const DRAW_KINDS = { line: "Line", area: "Area", circle: "Circle", rect: "Rectangle", route: "Route" };
+const ROUTE_REACHED_M = 40;
+const drawings = new Map();   // id -> { id, k, p: [[lat, lon]...], r, n, c, gf, by, v, del }
+try { for (const d of JSON.parse(localStorage.getItem("drawings") || "[]")) drawings.set(d.id, d); } catch (e) {}
+const drw = { kind: null, pts: [] };   // a drawing in progress
+let drDraft = null, drColor = DRAW_COLORS[0], drLastRefresh = 0, drDirty = true;
+let routeFollow = null;   // { id, idx } the route this device is following
+try { routeFollow = JSON.parse(localStorage.getItem("routeFollow") || "null"); } catch (e) {}
+const fenceState = new Map();   // "drawingId|who" -> inside?
+const routePts = new Map();     // id -> numbered point markers
+let routeGuide = null, fenceCheckAt = 0;
+const isClosed = (k) => k === "area" || k === "circle" || k === "rect";
+
+function saveDrawings() {
+  const now = Date.now();
+  for (const [id, d] of drawings) if (d.del && now - d.v > MK_TOMBSTONE_MS) drawings.delete(id);
+  try { localStorage.setItem("drawings", JSON.stringify([...drawings.values()])); } catch (e) {}
+  drDirty = true;
+}
+
+// The outline of a shape as [lat, lon] points (circles become 64-sided).
+function shapeRing(d) {
+  if (d.k === "circle") {
+    const c = { lat: d.p[0][0], lon: d.p[0][1] }, out = [];
+    for (let i = 0; i < 64; i++) { const q = move(c, i * 360 / 64, d.r); out.push([q.lat, q.lon]); }
+    return out;
+  }
+  if (d.k === "rect") { const [a, b] = d.p; return [[a[0], a[1]], [a[0], b[1]], [b[0], b[1]], [b[0], a[1]]]; }
+  return d.p;
+}
+function pathLength(pts) { let m = 0; for (let i = 1; i < pts.length; i++) m += distM({ lat: pts[i - 1][0], lon: pts[i - 1][1] }, { lat: pts[i][0], lon: pts[i][1] }); return m; }
+function ringArea(ring) {
+  // Flat-earth area around the shape's own centre: plenty accurate at these sizes.
+  const la0 = ring.reduce((a, p) => a + p[0], 0) / ring.length, k = Math.PI / 180 * 6371000, c = Math.cos(la0 * Math.PI / 180);
+  let a = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const [y1, x1] = ring[i], [y2, x2] = ring[(i + 1) % ring.length];
+    a += (x1 * c * k) * (y2 * k) - (x2 * c * k) * (y1 * k);
+  }
+  return Math.abs(a / 2);
+}
+function fmtArea(m2) {
+  if (m2 < 10000) return Math.round(m2) + " m²";
+  if (m2 < 1e6) return (m2 / 1e4).toFixed(1) + " ha (" + (m2 / 4046.86).toFixed(1) + " acres)";
+  return (m2 / 1e6).toFixed(2) + " km²";
+}
+const fmtLen = (m) => tacMode() ? fmtKm(m) : fmtDist(m);
+function drSize(d) {
+  if (d.k === "circle") return `radius ${fmtLen(d.r)} · ${fmtArea(Math.PI * d.r * d.r)}`;
+  if (isClosed(d.k)) return `${fmtArea(ringArea(shapeRing(d)))} · edge ${fmtLen(pathLength([...shapeRing(d), shapeRing(d)[0]]))}`;
+  return `${fmtLen(pathLength(d.p))}` + (d.k === "route" ? ` · ${d.p.length} points` : "");
+}
+function inside(d, pos) {
+  if (d.k === "circle") return distM({ lat: d.p[0][0], lon: d.p[0][1] }, pos) <= d.r;
+  const ring = shapeRing(d);
+  let c = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [yi, xi] = ring[i], [yj, xj] = ring[j];
+    if ((yi > pos.lat) !== (yj > pos.lat) && pos.lon < (xj - xi) * (pos.lat - yi) / (yj - yi) + xi) c = !c;
+  }
+  return c;
+}
+
+// ---------- drawing on the map
+
+map.whenReady(() => {
+  const ml = map._ml, empty = { type: "FeatureCollection", features: [] };
+  ml.addSource("drawings", { type: "geojson", data: empty });
+  ml.addLayer({ id: "dr-fill", type: "fill", source: "drawings", filter: ["==", ["geometry-type"], "Polygon"],
+                paint: { "fill-color": ["get", "c"], "fill-opacity": 0.15 } });
+  ml.addLayer({ id: "dr-line", type: "line", source: "drawings", filter: ["!=", ["get", "gf"], 1],
+                paint: { "line-color": ["get", "c"], "line-width": ["case", ["==", ["get", "k"], "route"], 5, 3], "line-opacity": 0.9 },
+                layout: { "line-cap": "round", "line-join": "round" } });
+  ml.addLayer({ id: "dr-fence", type: "line", source: "drawings", filter: ["==", ["get", "gf"], 1],
+                paint: { "line-color": ["get", "c"], "line-width": 3, "line-dasharray": [2, 1.5] } });
+  ml.addSource("draw-preview", { type: "geojson", data: empty });
+  ml.addLayer({ id: "dr-prev-line", type: "line", source: "draw-preview", filter: ["!=", ["geometry-type"], "Point"],
+                paint: { "line-color": "#00e5ff", "line-width": 3, "line-dasharray": [1, 1] } });
+  ml.addLayer({ id: "dr-prev-pt", type: "circle", source: "draw-preview", filter: ["==", ["geometry-type"], "Point"],
+                paint: { "circle-radius": 6, "circle-color": "#00e5ff", "circle-stroke-color": "#fff", "circle-stroke-width": 2 } });
+  drDirty = true;
+});
+
+function drGeometry(d) {
+  const ring = shapeRing(d).map(([la, lo]) => [lo, la]);
+  return isClosed(d.k) ? { type: "Polygon", coordinates: [[...ring, ring[0]]] } : { type: "LineString", coordinates: ring };
+}
+
+function renderDrawings() {
+  if (!drDirty || !map._ready || !map._ml.getSource("drawings")) return;
+  drDirty = false;
+  const live = [...drawings.values()].filter(d => !d.del && d.p?.length);
+  map._ml.getSource("drawings").setData({ type: "FeatureCollection", features: live.map(d => ({ type: "Feature",
+    properties: { id: d.id, c: d.c || DRAW_COLORS[0], k: d.k, gf: d.gf && isClosed(d.k) ? 1 : 0 }, geometry: drGeometry(d) })) });
+  // Numbered points along routes.
+  for (const [id, ms] of routePts) if (!live.some(d => d.id === id && d.k === "route")) { ms.forEach(m => m.remove()); routePts.delete(id); }
+  for (const d of live.filter(d => d.k === "route")) {
+    routePts.get(d.id)?.forEach(m => m.remove());
+    routePts.set(d.id, d.p.map(([la, lo], i) => L.marker([la, lo], { interactive: false, zIndexOffset: -500,
+      icon: L.divIcon({ html: `<div class="rpt" style="--c:${d.c || DRAW_COLORS[0]}">${i + 1}</div>`, iconSize: [22, 22] }) }).addTo(map)));
+  }
+}
+
+function previewDrawing() {
+  if (!map._ml.getSource("draw-preview")) return;
+  const pts = drw.pts.map(([la, lo]) => [lo, la]), f = pts.map(c => ({ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: c } }));
+  if (pts.length >= 2) f.push({ type: "Feature", properties: {}, geometry: { type: "LineString",
+    coordinates: drw.kind === "area" && pts.length >= 3 ? [...pts, pts[0]] : pts } });
+  map._ml.getSource("draw-preview").setData({ type: "FeatureCollection", features: drw.kind ? f : [] });
+}
+
+function startDraw(kind) {
+  if (role() === "viewer" || !DRAW_KINDS[kind]) return;
+  rb.on = false; $("btnRb").classList.remove("on"); rbClear();
+  if (placing) setPlacing(false);
+  drw.kind = kind;
+  drw.pts = [];
+  setFollow(false, true);
+  $("drawBar").style.display = "flex";
+  updateDrawBar();
+}
+function updateDrawBar() {
+  const n = drw.pts.length, k = drw.kind;
+  $("drawMsg").textContent = {
+    line: `Tap points along the line (${n})`, route: `Tap the route's points in order (${n})`,
+    area: `Tap the corners of the area (${n})`, circle: n ? "Now tap a point on the edge" : "Tap the centre of the circle",
+    rect: n ? "Now tap the opposite corner" : "Tap one corner",
+  }[k];
+  $("drDone").style.display = k === "circle" || k === "rect" ? "none" : "";
+  $("drDone").disabled = n < (k === "area" ? 3 : 2);
+  $("drUndo").disabled = !n;
+  previewDrawing();
+}
+function drawClick(ll) {
+  drw.pts.push([+ll.lat.toFixed(6), +ll.lng.toFixed(6)]);
+  if ((drw.kind === "circle" || drw.kind === "rect") && drw.pts.length === 2) return finishDraw();
+  updateDrawBar();
+}
+function endDraw() { drw.kind = null; drw.pts = []; $("drawBar").style.display = "none"; previewDrawing(); }
+function finishDraw() {
+  const k = drw.kind, pts = drw.pts.slice();
+  endDraw();
+  if (k === "circle") {
+    const c = { lat: pts[0][0], lon: pts[0][1] };
+    openDrawDialog({ k, p: [pts[0]], r: Math.max(5, Math.round(distM(c, { lat: pts[1][0], lon: pts[1][1] }))) });
+  } else openDrawDialog({ k, p: pts });
+}
+$("drUndo").onclick = () => { drw.pts.pop(); updateDrawBar(); };
+$("drDone").onclick = finishDraw;
+$("drCancel").onclick = endDraw;
+
+function openDrawDialog(d, id) {
+  drDraft = { ...d, id: id || null };
+  const old = id ? drawings.get(id) : null;
+  drColor = old?.c || drColor;
+  $("drTitle").textContent = (old ? "Edit " : "New ") + DRAW_KINDS[d.k].toLowerCase();
+  $("drName").value = old?.n || "";
+  $("drName").placeholder = { route: "e.g. Route to camp", area: "e.g. Danger zone" }[d.k] || DRAW_KINDS[d.k];
+  $("drFenceRow").style.display = isClosed(d.k) ? "" : "none";
+  $("drFence").checked = !!old?.gf;
+  $("drInfo").textContent = drSize({ ...d, k: d.k });
+  $("btnDrDel").style.display = old ? "" : "none";
+  $("btnDrSave").textContent = old ? "Save" : "Share";
+  renderSwatches();
+  $("dlgDraw").showModal();
+}
+function renderSwatches() {
+  $("drColors").innerHTML = DRAW_COLORS.map(c => `<button type="button" data-c="${c}" style="--c:${c}" class="${c === drColor ? "on" : ""}" aria-label="Colour ${c}"></button>`).join("");
+  $("drColors").querySelectorAll("button").forEach(b => b.onclick = () => { drColor = b.dataset.c; renderSwatches(); });
+}
+const drWire = (d) => ({ t: undefined, id: d.id, k: d.k, p: d.p, r: d.r, n: d.n, c: d.c, gf: d.gf ? 1 : 0, by: d.by, v: d.v, d: d.del ? 1 : 0 });
+function shareDrawing(d) { share({ ...drWire(d), t: "dr" }); }
+
+$("btnDrSave").onclick = () => {
+  const id = drDraft.id || Math.random().toString(36).slice(2, 10), old = drawings.get(id);
+  const d = { ...(old || {}), id, k: drDraft.k, p: drDraft.p, r: drDraft.r, c: drColor,
+              n: cleanText($("drName").value).slice(0, 20) || DRAW_KINDS[drDraft.k], gf: isClosed(drDraft.k) && $("drFence").checked,
+              by: myCallsign(), v: Date.now(), del: false };
+  drawings.set(id, d);
+  saveDrawings();
+  shareDrawing(d);
+  $("dlgDraw").close();
+  toast(`✏️ ${DRAW_KINDS[d.k]} shared: ${d.n}`);
+  if (d.k === "route" && !old && confirm("Follow this route now?")) followRoute(id);
+  render();
+};
+$("btnDrCancel").onclick = () => $("dlgDraw").close();
+$("btnDrDel").onclick = () => { $("dlgDraw").close(); deleteDrawing(drDraft.id); };
+function deleteDrawing(id) {
+  const d = drawings.get(id);
+  if (!d) return;
+  d.del = true;
+  d.v = Date.now();
+  saveDrawings();
+  shareDrawing(d);
+  if (routeFollow?.id === id) stopRoute();
+  render();
+}
+
+function receiveDrawing(o) {
+  if (typeof o.id !== "string" || !DRAW_KINDS[o.k] || !Array.isArray(o.p) || !o.p.length || o.p.length > 200 || !(o.v > 0)) return;
+  if (!o.p.every(q => Array.isArray(q) && typeof q[0] === "number" && typeof q[1] === "number")) return;
+  const old = drawings.get(o.id);
+  if (old && old.v >= o.v) return;
+  const d = { id: o.id.slice(0, 12), k: o.k, p: o.p.map(q => [q[0], q[1]]), r: o.k === "circle" ? Math.max(5, +o.r || 0) : undefined,
+              n: cleanText(String(o.n || "")).slice(0, 20) || DRAW_KINDS[o.k], c: DRAW_COLORS.includes(o.c) ? o.c : DRAW_COLORS[0],
+              gf: !!o.gf, by: cleanText(String(o.by || "")).slice(0, 16), v: Math.min(o.v, Date.now() + 60000), del: !!o.d };
+  if ((!old || old.del) && !d.del) toast(`✏️ ${d.by || "Someone"} drew ${DRAW_KINDS[d.k].toLowerCase()}: ${d.n}`);
+  drawings.set(o.id, d);
+  saveDrawings();
+}
+
+// Which drawing (if any) is under a tap.
+function drawingAt(ll) {
+  if (!map._ready || !map._ml.getLayer("dr-fill")) return null;
+  const q = map.latLngToContainerPoint(ll);
+  const f = map._ml.queryRenderedFeatures([[q.x - 10, q.y - 10], [q.x + 10, q.y + 10]], { layers: ["dr-line", "dr-fence", "dr-fill"] });
+  return f.length ? drawings.get(f[0].properties.id) : null;
+}
+function openDrawCard(d, ll) {
+  const following = routeFollow?.id === d.id, canEdit = role() !== "viewer";
+  const el = map.openPopupAt(ll, `<b>${esc(d.n)}</b> · ${DRAW_KINDS[d.k]}<br>${esc(drSize(d))}` +
+    (d.gf ? `<br>🚧 Geofence: alerts when anyone enters or leaves` : "") + `<br><span style="color:#777">by ${esc(d.by || "?")}</span>` +
+    `<div class="pb">` + (d.k === "route" ? `<button data-a="follow">${following ? "Stop following" : "🧭 Follow"}</button>` : "") +
+    (canEdit ? `<button data-a="edit">Edit</button><button data-a="del">Delete</button>` : "") + `</div>`);
+  el?.querySelectorAll("button[data-a]").forEach(b => b.onclick = () => {
+    map.closePopup();
+    if (b.dataset.a === "follow") following ? stopRoute() : followRoute(d.id);
+    else if (b.dataset.a === "edit") openDrawDialog({ k: d.k, p: d.p, r: d.r }, d.id);
+    else if (confirm(`Delete "${d.n}" for everyone?`)) deleteDrawing(d.id);
+  });
+}
+
+// ---------- following a route
+
+function followRoute(id) {
+  const d = drawings.get(id), r = myRef();
+  if (!d) return;
+  // Start from the nearest point, so joining part-way along works.
+  let idx = 0;
+  if (r) { let best = Infinity; d.p.forEach(([la, lo], i) => { const m = distM(r, { lat: la, lon: lo }); if (m < best) { best = m; idx = i; } }); }
+  routeFollow = { id, idx };
+  try { localStorage.setItem("routeFollow", JSON.stringify(routeFollow)); } catch (e) {}
+  toast(`🧭 Following ${d.n}`);
+  render();
+}
+function stopRoute() {
+  routeFollow = null;
+  try { localStorage.removeItem("routeFollow"); } catch (e) {}
+  routeGuide?.remove(); routeGuide = null;
+  $("routeBar").style.display = "none";
+}
+$("btnRouteStop").onclick = stopRoute;
+
+function routeStep() {
+  const bar = $("routeBar");
+  const d = routeFollow && drawings.get(routeFollow.id);
+  if (!d || d.del) { if (routeFollow) stopRoute(); bar.style.display = "none"; return; }
+  const r = myRef();
+  let next = { lat: d.p[routeFollow.idx][0], lon: d.p[routeFollow.idx][1] };
+  if (r && distM(r, next) < ROUTE_REACHED_M) {
+    routeFollow.idx++;
+    try { localStorage.setItem("routeFollow", JSON.stringify(routeFollow)); } catch (e) {}
+    if (routeFollow.idx >= d.p.length) { toast(`🏁 ${d.n}: route complete`); stopRoute(); return; }
+    toast(`🧭 Point ${routeFollow.idx} reached, on to ${routeFollow.idx + 1}`);
+    next = { lat: d.p[routeFollow.idx][0], lon: d.p[routeFollow.idx][1] };
+  }
+  bar.style.display = "flex";
+  bar.querySelector("b").textContent = "🧭 " + d.n;
+  if (!r) { bar.querySelector(".t div").textContent = "Waiting for your position"; bar.querySelector(".d").textContent = ""; return; }
+  const m = distM(r, next), b = bearing(r, next);
+  const rest = m + pathLength(d.p.slice(routeFollow.idx));
+  const clock = role() === "car" && me?.speed > 1.5 ? " · " + clockDir(b, me.heading) : "";
+  bar.querySelector(".t div").textContent = `Point ${routeFollow.idx + 1} of ${d.p.length} · ${fmtBrg(b)}${clock} · ${fmtLen(rest)} to go`;
+  bar.querySelector(".d").textContent = fmtLen(m);
+  // A dotted guide line from you to the next point.
+  const pts = [[r.lat, r.lon], [next.lat, next.lon]];
+  if (!routeGuide) routeGuide = L.polyline(pts, { color: d.c || DRAW_COLORS[0], weight: 4, dashArray: "1 9", lineCap: "round" }).addTo(map);
+  else routeGuide.setLatLngs(pts);
+}
+
+// ---------- geofences
+
+function checkFences() {
+  const t = performance.now();
+  if (t - fenceCheckAt < 1000) return;
+  fenceCheckAt = t;
+  const fences = [...drawings.values()].filter(d => d.gf && !d.del && isClosed(d.k));
+  if (!fences.length) return;
+  const who = [];
+  for (const u of units.values()) if (u.slot !== selfSlot() && u.shown && !u.lost) who.push({ key: "u" + u.slot, name: u.name, pos: u.shown });
+  if (me && role() === "car") who.push({ key: "me", name: "You", pos: me });
+  for (const f of fences) for (const w of who) {
+    const key = f.id + "|" + w.key, now = inside(f, w.pos), was = fenceState.get(key);
+    fenceState.set(key, now);
+    if (was !== undefined && was !== now) fenceAlert(w.name, now, f);
+  }
+}
+function fenceAlert(name, entered, f) {
+  const text = `${name} ${entered ? "entered" : "left"} ${f.n}`;
+  toast("🚧 " + text);
+  history.unshift({ who: "🚧 Geofence", color: "#757575", text, t: new Date() });
+  if (history.length > 30) history.pop();
+  renderHistory();
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  if (speak && "speechSynthesis" in window) {
+    const say = new SpeechSynthesisUtterance(text);
+    say.lang = "en-GB";
+    speechSynthesis.speak(say);
+  }
+}
+
+// ---------- the More menu
+
+$("moreSel").onchange = () => {
+  const v = $("moreSel").value;
+  $("moreSel").value = "";
+  if (v.startsWith("draw:")) startDraw(v.slice(5));
+  else if (v === "tracks") openTracks();
+  else if (v === "offline") openOffline();
+  else if (v === "los") startLos();
+};
+function openTracks() { toast("Tracks & replay: coming next"); }
+function openOffline() { toast("Offline map: coming next"); }
+function startLos() { toast("Line of sight: coming next"); }
+
 // ---------- incoming tactical data, and the once-a-second jobs
 
 function tacReceive(o) {
-  if (o.t === "mk") receiveMarker(o);
+  if (o.t === "dr") receiveDrawing(o);
+  else if (o.t === "drs" && Array.isArray(o.l)) o.l.forEach(receiveDrawing);
+  else if (o.t === "mk") receiveMarker(o);
   else if (o.t === "mks" && Array.isArray(o.l)) o.l.forEach(receiveMarker);
   else if (o.t === "sos") receiveSos(o);
 }
@@ -2397,6 +2796,11 @@ function tacTick() {
     mkLastRefresh = t;
     const l = [...tacMarkers.values()].map(m => ({ id: m.id, ty: m.ty, n: m.n, nt: m.nt || "", la: m.la, lo: m.lo, by: m.by, v: m.v, d: m.del ? 1 : 0 }));
     for (let i = 0; i < l.length; i += 20) share({ t: "mks", l: l.slice(i, i + 20) });
+  }
+  if (net.state === "online" && t - drLastRefresh > MK_REFRESH_MS) {
+    drLastRefresh = t;
+    const l = [...drawings.values()].map(drWire);
+    for (let i = 0; i < l.length; i += 5) share({ t: "drs", l: l.slice(i, i + 5) });
   }
 }
 
@@ -2651,9 +3055,15 @@ $("btnWpt").onclick = () => {
   if (placing) setPlacing(false);
   else { setPlacing(true); if (follow) setFollow(false); }
 };
-map.on("click", (e) => { if (rb.on) rbClick(e.latlng); else if (placing) openWaypoint(e.latlng); });
+map.on("click", (e) => {
+  if (drw.kind) drawClick(e.latlng);
+  else if (rb.on) rbClick(e.latlng);
+  else if (placing) openWaypoint(e.latlng);
+  else { const d = drawingAt(e.latlng); if (d) openDrawCard(d, e.latlng); }
+});
 // Long-press: a car drops a pin, a home base sets where home is.
 map.on("contextmenu", (e) => {
+  if (drw.kind) return;
   if (tacMode() && role() !== "viewer") openMarker(null, e.latlng);   // long-press in tactical mode drops a marker
   else if (role() === "car") openWaypoint(e.latlng);
   else if (role() === "home") setHomeHere(e.latlng);
