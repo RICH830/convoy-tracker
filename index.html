@@ -189,6 +189,24 @@ body:not(.tac) .tac-only, body.tac .convoy-only { display: none !important; }
 #sosPop .who { font-size: clamp(24px, 7vw, 48px); font-weight: 800; }
 #sosPop .where { font-size: clamp(18px, 5vw, 28px); font-family: ui-monospace, Menlo, Consolas, monospace; }
 #sosPop button { font-size: 20px; font-weight: 800; padding: 14px 28px; background: #fff; color: #b71c1c; border: none; }
+/* navigation */
+#navBar { display: none; background: #0b6e4f; color: #fff; padding: 8px 10px; gap: 10px; align-items: center; }
+body.nav #navBar { display: flex; }
+#navBar .ar { width: 54px; height: 54px; flex: none; }
+#navBar .mid { flex: 1; min-width: 0; }
+#navBar .dist { font-size: 26px; font-weight: 800; line-height: 1.05; }
+#navBar .ins { font-size: 16px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#navBar .eta { font-size: 13px; opacity: .9; margin-top: 3px; }
+#navBar .btns { display: flex; flex-direction: column; gap: 6px; }
+#navBar button { background: rgba(255,255,255,.16); color: #fff; border: 1px solid rgba(255,255,255,.4); min-height: 34px; padding: 3px 10px; }
+#navOffer { display: none; background: #e8f5e9; color: #1b5e20; padding: 8px 12px; gap: 8px; align-items: center; font-weight: 600; }
+#navOffer span { flex: 1; }
+#navOffer button { min-height: 34px; padding: 3px 10px; }
+.navres button { display: block; width: 100%; text-align: left; margin-top: 6px; padding: 8px 10px; }
+.navres small { display: block; color: var(--muted); font-weight: 400; font-size: 12px; margin-top: 2px; }
+.navres h3 { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
+.navdest { width: 30px; height: 30px; border-radius: 50%; background: #fff; border: 3px solid #0b6e4f; display: grid; place-items: center;
+  font-size: 16px; box-shadow: 0 1px 5px rgba(0,0,0,.5); box-sizing: border-box; }
 #sosBar { display: none; background: #b71c1c; color: #fff; font-weight: 800; padding: 8px 12px; text-align: center; cursor: pointer; }
 .maplibregl-popup-content { padding: 10px 26px 10px 12px; font: 14px/1.4 system-ui, sans-serif; color: #15181d;
   border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,.3); }
@@ -307,6 +325,7 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     <option value="offline">⬇ Offline map</option>
     <option value="los">⛰ Line of sight</option>
   </select>
+  <button id="btnNav" class="convoy-only" title="Turn-by-turn directions">🧭 Go</button>
   <button id="btnWpt" class="convoy-only" title="Drop a waypoint for the convoy">📍 Pin</button>
   <button id="btnSettings" aria-label="Settings">⚙</button>
   <div id="tacBar" class="tac-only">
@@ -325,6 +344,12 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
 </header>
 <div id="sosBar"></div>
 <div id="banner"></div>
+<div id="navOffer"><span></span><button class="primary" id="navOfferGo">🧭 Navigate</button><button id="navOfferX" aria-label="Dismiss">✕</button></div>
+<div id="navBar">
+  <svg class="ar" viewBox="0 0 52 52" aria-hidden="true"></svg>
+  <div class="mid"><div class="dist"></div><div class="ins"></div><div class="eta"></div></div>
+  <div class="btns"><button id="navMute" aria-label="Voice on or off">🔊</button><button id="navEnd">End</button></div>
+</div>
 <div id="map"><div id="placeHint">Tap the map to drop the pin</div>
   <div id="trkPanel">
     <div class="r" style="justify-content:space-between;margin-bottom:6px">
@@ -399,6 +424,19 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     <button id="btnWptCancel">Cancel</button>
     <button class="primary" id="btnWptSend">Send to convoy</button>
   </div>
+</dialog>
+
+<dialog id="dlgNav">
+  <h2>🧭 Navigate</h2>
+  <div class="sendrow" style="margin-top:0">
+    <input id="navQ" placeholder="Place, postcode or address" autocomplete="off" enterkeyhint="search">
+    <button class="primary" id="navSearch">Search</button>
+  </div>
+  <div id="navRes" class="navres"></div>
+  <div id="navQuick" class="navres"></div>
+  <label class="check"><input type="checkbox" id="navShare" checked> Send the destination to the convoy</label>
+  <p class="hint" style="margin-top:2px">Directions need signal to plan the route; they keep going through short gaps.</p>
+  <div class="row"><button id="navClose">Close</button></div>
 </dialog>
 
 <dialog id="dlgLos">
@@ -2054,6 +2092,8 @@ async function netReceive(payload) {
     homes.set(obj.id, h);
   } else if (obj.t === "w") {
     netWaypoint(obj);
+  } else if (obj.t === "nv") {
+    navReceive(obj);
   } else {
     tacReceive(obj);
   }
@@ -3053,6 +3093,354 @@ function checkCams() {
   }
 }
 
+// ---------- navigation (Convoy mode)
+//
+// Routes and turns from the OSRM route planner, places from OpenStreetMap search (Nominatim). The
+// destination can be sent to the convoy, so every car can navigate to the same place.
+
+const NAV_ROUTER = "https://router.project-osrm.org/route/v1/driving/", NAV_SEARCH = "https://nominatim.openstreetmap.org/search";
+const nav = { on: false };
+let navVoice = true, navRecent = [], navPick = false, navOffer = null, navOfferSeen = 0, navShareAt = 0;
+try { navVoice = localStorage.getItem("navVoice") !== "0"; navRecent = JSON.parse(localStorage.getItem("navRecent") || "[]"); } catch (e) {}
+
+map.whenReady(() => {
+  const ml = map._ml, before = ml.getLayer("x-fuel") ? "x-fuel" : undefined;
+  ml.addSource("nav", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  ml.addLayer({ id: "nav-case", type: "line", source: "nav", layout: { "line-cap": "round", "line-join": "round" },
+                paint: { "line-color": "#0d47a1", "line-width": ["interpolate", ["linear"], ["zoom"], 8, 5, 16, 12] } }, before);
+  ml.addLayer({ id: "nav-line", type: "line", source: "nav", layout: { "line-cap": "round", "line-join": "round" },
+                paint: { "line-color": "#2f7cf6", "line-width": ["interpolate", ["linear"], ["zoom"], 8, 3, 16, 8] } }, before);
+});
+
+// --- choosing where to go
+function openNav() {
+  if (role() !== "car") { toast("Directions need this phone to be a car in the convoy (⚙ Settings)"); return; }
+  const q = $("navQuick");
+  let h = "";
+  if (wpt.active) h += `<button data-k="wpt">📍 The convoy pin: ${esc(wpt.label || "Waypoint")}<small>Set by ${esc(whoSet(wpt))}${me ? " · " + fmtDist(distM(me, wpt)) + " away" : ""}</small></button>`;
+  h += `<button data-k="pick">👆 Choose on the map</button>`;
+  if (navRecent.length) h += `<h3>Recent</h3>` + navRecent.map((r, i) => `<button data-k="r${i}">🕘 ${esc(r.n)}<small>${esc(r.sub || "")}</small></button>`).join("");
+  q.innerHTML = h;
+  $("navRes").innerHTML = "";
+  $("dlgNav").showModal();
+}
+$("navQuick").onclick = (e) => {
+  const k = e.target.closest("button")?.dataset.k;
+  if (!k) return;
+  if (k === "wpt") chooseDest({ lat: wpt.lat, lon: wpt.lon, n: wpt.label || "Waypoint" });
+  else if (k === "pick") { $("dlgNav").close(); navPick = true; document.body.classList.add("placing"); setFollow(false, true); toast("Tap the map where you want to go"); }
+  else chooseDest(navRecent[+k.slice(1)]);
+};
+async function navSearch() {
+  const q = $("navQ").value.trim();
+  if (!q) return;
+  const ll = q.match(/^\s*(-?\d{1,2}\.\d+)\s*[, ]\s*(-?\d{1,3}\.\d+)\s*$/);
+  if (ll) { chooseDest({ lat: +ll[1], lon: +ll[2], n: `${(+ll[1]).toFixed(5)}, ${(+ll[2]).toFixed(5)}` }); return; }
+  const res = $("navRes");
+  res.innerHTML = `<p class="hint">Searching…</p>`;
+  let url = `${NAV_SEARCH}?format=jsonv2&limit=6&accept-language=en&q=${encodeURIComponent(q)}`;
+  if (me) url += `&viewbox=${me.lon - 2},${me.lat + 1.2},${me.lon + 2},${me.lat - 1.2}`;   // prefer places nearby
+  try {
+    let list = await (await fetch(url)).json();
+    // The search matches words literally ("Cambridge railway station" finds cafés on Station Road), so also
+    // try again without filler words and put those results first.
+    const plain = q.replace(/\b(railway|train|rail|the|services?\s+station)\b/gi, (w) => /services/i.test(w) ? "services" : "").replace(/\s+/g, " ").trim();
+    if (plain && plain.toLowerCase() !== q.toLowerCase()) {
+      await new Promise(r => setTimeout(r, 1100));   // the search service asks for no more than one search a second
+      const more = await (await fetch(url.replace("&q=" + encodeURIComponent(q), "&q=" + encodeURIComponent(plain)))).json();
+      list = [...more, ...list.filter(x => !more.some(m => m.place_id === x.place_id))];
+    }
+    if (!list.length) { res.innerHTML = `<p class="hint">Nothing found. Try adding a town, or a postcode.</p>`; return; }
+    const kind = (x) => { const t = (["yes", "administrative", "unclassified"].includes(x.type) ? x.addresstype : x.type) || "";
+                          return t ? t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, " ") : ""; };
+    navResults = list.slice(0, 8).map(x => {
+      const parts = x.display_name.split(", ");
+      let n = x.name || parts[0];
+      if (/^(station|halt)$/.test(x.type) && !/station|halt/i.test(n)) n += " station";   // "Cambridge" alone is vague
+      return { lat: +x.lat, lon: +x.lon, n: n.slice(0, 40), sub: [kind(x), parts.filter(p => p !== n).slice(0, 3).join(", ")].filter(Boolean).join(" · ") };
+    });
+    res.innerHTML = navResults.map((x, i) => `<button data-i="${i}">${esc(x.n)}<small>${esc(x.sub)}${me ? " · " + fmtDist(distM(me, x)) : ""}</small></button>`).join("");
+  } catch (e) { res.innerHTML = `<p class="hint">Search needs signal. You can still choose on the map or use the convoy pin.</p>`; }
+}
+let navResults = [];
+$("navRes").onclick = (e) => { const i = e.target.closest("button")?.dataset.i; if (i != null) chooseDest(navResults[+i]); };
+$("navSearch").onclick = navSearch;
+$("navQ").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); navSearch(); } };
+$("navClose").onclick = () => $("dlgNav").close();
+$("btnNav").onclick = openNav;
+
+function chooseDest(d) {
+  if ($("dlgNav").open) $("dlgNav").close();
+  const dest = { lat: d.lat, lon: d.lon, n: String(d.n || "Destination").slice(0, 40), sub: d.sub || "" };
+  navRecent = [dest, ...navRecent.filter(r => r.n !== dest.n || distM(r, dest) > 100)].slice(0, 6);
+  try { localStorage.setItem("navRecent", JSON.stringify(navRecent)); } catch (e) {}
+  dest.shared = $("navShare").checked;
+  dest.ts = Date.now();
+  if (dest.shared) {
+    shareDest(dest);
+    addChat({ conv: "all", who: "🧭 Navigation", color: "#0b6e4f", text: "You sent the destination: " + dest.n, sys: true });
+  }
+  startNav(dest);
+}
+function shareDest(d) { navShareAt = Date.now(); share({ t: "nv", la: d.lat, lo: d.lon, n: d.n, by: selfSlot(), ts: d.ts }); }
+
+// --- someone else's destination
+function navReceive(o) {
+  if (typeof o.la !== "number" || typeof o.lo !== "number" || o.by === selfSlot()) return;
+  const d = { lat: o.la, lon: o.lo, n: cleanText(String(o.n || "Destination")).slice(0, 40), ts: Math.min(+o.ts || 0, Date.now()) };
+  if (d.ts <= navOfferSeen || (nav.on && distM(nav.dest, d) < 100)) return;
+  const who = units.get(o.by)?.name || "Car " + (o.by + 1);
+  const isNew = !navOffer || navOffer.ts !== d.ts;
+  navOffer = d;
+  $("navOffer").querySelector("span").textContent = `🧭 ${who} is heading to ${d.n}${me ? " · " + fmtDist(distM(me, d)) : ""}`;
+  $("navOffer").style.display = "flex";
+  if (isNew) {
+    toast(`🧭 ${who} sent a destination: ${d.n}`);
+    addChat({ conv: "all", who: "🧭 Navigation", color: "#0b6e4f", text: `${who} sent the destination: ${d.n}`, sys: true });
+  }
+}
+$("navOfferGo").onclick = () => {
+  if (!navOffer) return;
+  if (role() !== "car") { toast("Directions need this phone to be a car in the convoy (⚙ Settings)"); return; }
+  navOfferSeen = navOffer.ts;
+  $("navOffer").style.display = "none";
+  startNav({ ...navOffer, shared: false });
+};
+$("navOfferX").onclick = () => { navOfferSeen = navOffer?.ts || Date.now(); $("navOffer").style.display = "none"; };
+
+// --- the route
+function startNav(dest) {
+  endNav(true);
+  Object.assign(nav, { on: true, dest, rt: null, seg: 0, along: 0, off: 0, rerouteAt: 0, retryAt: 0, fetching: false, said: {}, arrived: false, first: true });
+  document.body.classList.add("nav");
+  $("navOffer").style.display = "none";
+  nav.marker = L.marker([dest.lat, dest.lon], { zIndexOffset: 400, icon: L.divIcon({ className: "", html: `<div class="navdest">🏁</div>`, iconSize: [30, 30], iconAnchor: [15, 15] }) })
+    .addTo(map);
+  if (!me) $("navBar").querySelector(".ins").textContent = "Waiting for GPS…";
+  setFollow(true);
+  if (me) map.setView([me.lat, me.lon], Math.max(map.getZoom(), 16));
+  fetchNavRoute();
+  map.invalidateSize?.();
+}
+function endNav(quiet) {
+  if (!nav.on) return;
+  nav.on = false;
+  nav.marker?.remove();
+  document.body.classList.remove("nav");
+  if (map._ready) map._ml.getSource("nav")?.setData({ type: "FeatureCollection", features: [] });
+  map.invalidateSize?.();
+  if (!quiet) toast("Navigation ended");
+}
+$("navEnd").onclick = () => endNav();
+const setMute = () => { $("navMute").textContent = navVoice ? "🔊" : "🔇"; };
+setMute();
+$("navMute").onclick = () => { navVoice = !navVoice; setMute(); try { localStorage.setItem("navVoice", navVoice ? "1" : "0"); } catch (e) {} if (!navVoice) speechSynthesis?.cancel(); };
+
+async function fetchNavRoute() {
+  if (!nav.on || !me || nav.fetching) return;
+  nav.fetching = true;
+  const dest = nav.dest;
+  let url = `${NAV_ROUTER}${me.lon},${me.lat};${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true`;
+  if ((me.speed || 0) > 3) url += `&bearings=${Math.round(me.heading || 0) % 360},60;`;   // don't route through a U-turn
+  try {
+    const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 12000);
+    const r = await fetch(url, { signal: ctl.signal });
+    clearTimeout(to);
+    const j = await r.json();
+    if (!j.routes?.length) throw new Error(j.message || "no route");
+    if (nav.on && nav.dest === dest) setNavRoute(j.routes[0]);
+  } catch (e) {
+    nav.retryAt = Date.now() + 20000;
+    if (nav.on && !nav.rt) toast("Couldn't plan a route (no signal?). Showing the direct line; trying again shortly.");
+  }
+  nav.fetching = false;
+}
+function setNavRoute(route) {
+  const pts = route.geometry.coordinates.map(([lon, lat]) => ({ lat, lon }));
+  const cum = [0];
+  for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1], pts[i]));
+  let from = 0;
+  const steps = route.legs[0].steps.map(st => {
+    const m = st.maneuver, loc = { lat: m.location[1], lon: m.location[0] };
+    let bi = from, bd = Infinity;
+    for (let i = from; i < Math.min(pts.length, from + 4000); i++) { const d = distM(pts[i], loc); if (d < bd) { bd = d; bi = i; } if (bd < 1) break; }
+    from = bi;
+    return { type: m.type, mod: m.modifier, exit: m.exit, bb: m.bearing_before, ba: m.bearing_after, name: st.name || "", ref: st.ref || "",
+             exits: st.exits || "", towards: st.destinations || "", dur: st.duration, at: cum[bi],
+             quiet: /^exit (roundabout|rotary)$/.test(m.type) || m.type === "notification" };
+  });
+  const wasRerouting = !!nav.rt;
+  Object.assign(nav, { rt: { pts, cum, steps, total: cum[cum.length - 1], dur: route.duration }, seg: 0, along: 0, off: 0, said: {} });
+  if (nav.first) {
+    nav.first = false;
+    const k = nextNavStep(0);
+    navSay(`Route to ${nav.dest.n}: ${spokenDist(nav.rt.total)}, ${fmtMins(route.duration)}. ${navText(steps[0])}` +
+           (k > 0 && steps[k].at < 2000 ? `, then ${lcFirst(navText(steps[k]))}` : ""));
+    nav.said[k + "f"] = steps[k]?.at < 2000;
+  } else if (wasRerouting) navSay("New route. " + navText(steps[nextNavStep(0)]));
+  navUpdate();
+}
+
+// --- words and arrows
+const DIRS = { N: "north", NE: "north-east", E: "east", SE: "south-east", S: "south", SW: "south-west", W: "west", NW: "north-west" };
+const ORD = ["", "1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th"];
+const lcFirst = (t) => t.charAt(0).toLowerCase() + t.slice(1);
+function navText(s) {
+  if (!s) return "";
+  const road = s.name && s.ref ? `${s.name} (${s.ref})` : s.name || s.ref;
+  const onto = road ? " onto " + road : "";
+  const mod = s.mod || "straight", side = /left/.test(mod) ? "left" : /right/.test(mod) ? "right" : "";
+  switch (s.type) {
+    case "depart": return `Head ${DIRS[POINTS[Math.round(s.ba / 45) % 8]]}` + (road ? " on " + road : "");
+    case "arrive": return `Arrive at ${nav.dest?.n || "your destination"}` + (side ? `, on the ${side}` : "");
+    case "roundabout": case "rotary": case "roundabout turn":
+      return s.exit ? `At the roundabout, take the ${ORD[s.exit] || s.exit + "th"} exit${onto}` : `At the roundabout, go ${side || "straight on"}${onto}`;
+    case "on ramp": return `Take the slip road${side ? " on the " + side : ""}${onto}`;
+    case "off ramp": return `Take the exit${side ? " on the " + side : ""}${s.exits ? " at junction " + s.exits.split(";")[0] : ""}` +
+                            (s.towards ? ` towards ${s.towards.split(",")[0]}` : onto);
+    case "fork": return `Keep ${side || "straight on"} at the fork${onto}`;
+    case "merge": return `Merge${side ? " " + side : ""}${onto}`;
+    case "end of road": return `At the end of the road, turn ${side || "straight on"}${onto}`;
+    case "new name": case "continue":
+      return mod === "straight" ? `Continue${onto}` : mod === "uturn" ? "Make a U-turn" + onto : `Keep ${mod}${onto}`;
+    default:
+      if (mod === "uturn") return "Make a U-turn" + onto;
+      if (mod === "straight") return road ? `Continue straight onto ${road}` : "Go straight on";
+      return `Turn ${mod}${onto}`;
+  }
+}
+function navArrow(s) {
+  const W = (d) => `<path d="${d}" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>`;
+  if (!s) return "";
+  if (s.type === "arrive") return `<text x="26" y="38" font-size="30" text-anchor="middle">🏁</text>`;
+  const head = (x, y, a) => { const dx = Math.sin(a), dy = -Math.cos(a);
+    return `<path d="M${x + dx * 2},${y + dy * 2} L${x - dx * 9 + dy * 7},${y - dy * 9 - dx * 7} L${x - dx * 9 - dy * 7},${y - dy * 9 + dx * 7} Z" fill="#fff"/>`; };
+  const ANG = { straight: 0, "slight right": 40, right: 90, "sharp right": 135, "sharp left": -135, left: -90, "slight left": -40 };
+  if (/roundabout|rotary/.test(s.type)) {
+    const a = (((s.ba - s.bb + 540) % 360) - 180) * Math.PI / 180, cx = 26, cy = 26, r = 9;
+    const sx = cx + Math.sin(a) * r, sy = cy - Math.cos(a) * r, ex = cx + Math.sin(a) * 21, ey = cy - Math.cos(a) * 21;
+    return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(255,255,255,.55)" stroke-width="4"/>` +
+           W(`M26,50 L26,${cy + r}`) + W(`M${sx},${sy} L${ex},${ey}`) + head(ex, ey, a);
+  }
+  if (s.mod === "uturn") return W("M32,48 L32,22 A9,9 0 0 0 14,22 L14,32") + head(14, 36, Math.PI);
+  const a = (ANG[s.mod] ?? 0) * Math.PI / 180, ex = 26 + Math.sin(a) * 17, ey = 26 - Math.cos(a) * 17;
+  return W(`M26,50 L26,26 L${ex},${ey}`) + head(ex, ey, a);
+}
+function spokenDist(d) {
+  if (d < 350) return Math.max(50, Math.round(d * 1.0936 / 50) * 50) + " yards";
+  const mi = d / 1609.34;
+  if (mi < 0.35) return "a quarter of a mile";
+  if (mi < 0.65) return "half a mile";
+  if (mi < 0.9) return "three quarters of a mile";
+  if (mi < 1.25) return "1 mile";
+  return (mi < 10 ? Math.round(mi * 2) / 2 : Math.round(mi)) + " miles";
+}
+function fmtMins(s) { const m = Math.max(1, Math.round(s / 60)); return m < 60 ? m + " min" : Math.floor(m / 60) + " h " + (m % 60) + " min"; }
+function navSay(text) {
+  if (!navVoice || !("speechSynthesis" in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "en-GB";
+  speechSynthesis.speak(u);
+}
+function nextNavStep(along) {
+  const st = nav.rt.steps;
+  for (let k = 1; k < st.length; k++) if (st[k].at > along + 3 && !st[k].quiet) return k;
+  return st.length - 1;
+}
+
+// --- following the route (every second)
+function navUpdate() {
+  if (!nav.on) return;
+  const bar = $("navBar");
+  if (!me) return;
+  if (distM(me, nav.dest) < 35) return navArrived();
+  if (!nav.rt) {
+    if (!nav.fetching && Date.now() > (nav.retryAt || 0)) fetchNavRoute();
+    const d = distM(me, nav.dest), b = bearing(me, nav.dest);
+    bar.querySelector(".ar").innerHTML = navArrow({ type: "turn", mod: "straight" });
+    bar.querySelector(".dist").textContent = fmtDist(d);
+    bar.querySelector(".ins").textContent = `${nav.dest.n}: ${DIRS[POINTS[Math.round(b / 45) % 8]]} as the crow flies`;
+    bar.querySelector(".eta").textContent = nav.fetching ? "Planning the route…" : "No route yet (no signal?)";
+    return;
+  }
+  const rt = nav.rt, P = rt.pts;
+  // Where we are on the route: nearest point on the nearby segments, or anywhere if we've strayed.
+  const proj = (lo, hi) => {
+    let best = { d: Infinity };
+    const kx = Math.cos(me.lat * Math.PI / 180) * 111320, ky = 110540;
+    for (let i = lo; i < hi; i++) {
+      const ax = (P[i].lon - me.lon) * kx, ay = (P[i].lat - me.lat) * ky, bx = (P[i + 1].lon - me.lon) * kx, by = (P[i + 1].lat - me.lat) * ky;
+      const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy;
+      const t = L2 ? Math.max(0, Math.min(1, -(ax * vx + ay * vy) / L2)) : 0;
+      const d = Math.hypot(ax + vx * t, ay + vy * t);
+      if (d < best.d) best = { d, i, t };
+    }
+    return best;
+  };
+  // Only the stretch around where we were: a route that loops back can pass close to itself, and we
+  // mustn't jump to the wrong part of it. If we're not near this stretch we're off the route.
+  const b = proj(Math.max(0, nav.seg - 5), Math.min(P.length - 1, nav.seg + 300));
+  const tol = Math.min(90, Math.max(40, (me.acc || 10) * 1.5));
+  if (b.d > tol) {
+    nav.off++;
+    if (nav.off >= 3 && Date.now() - nav.rerouteAt > 12000 && !nav.fetching) {
+      nav.rerouteAt = Date.now();
+      toast("🧭 Off route – finding a new one");
+      fetchNavRoute();
+    }
+  } else {
+    nav.off = 0;
+    nav.seg = b.i;
+    nav.along = rt.cum[b.i] + (rt.cum[b.i + 1] - rt.cum[b.i]) * b.t;
+  }
+  if (rt.total - nav.along < 25) return navArrived();
+  // The next instruction.
+  const k = nextNavStep(nav.along), s = rt.steps[k], dNext = Math.max(0, s.at - nav.along);
+  const v = Math.max(me.speed || 0, 8);
+  const far = v > 22 ? 1600 : v > 14 ? 800 : 400, near = v > 22 ? 500 : 200, now = Math.max(30, v * 2.5);
+  const minor = (s.type === "new name" || s.type === "continue") && (s.mod || "straight") === "straight";
+  if (!minor && nav.off === 0) {
+    // A turn that comes hard on the heels of this one is said with it: "Turn left, then at the roundabout…".
+    const k2 = nextNavStep(s.at), s2 = rt.steps[k2];
+    const close = k2 > k && s2.at - s.at < 80 && !nav.said[k2 + "n"];
+    const what = navText(s) + (close ? ", then " + lcFirst(navText(s2)) : "");
+    const mark = (lvl) => { for (const x of lvl) { nav.said[k + x] = true; if (close && x === "n") ["n", "m", "f"].forEach(y => nav.said[k2 + y] = true); if (close) nav.said[k2 + x] = true; } };
+    if (dNext <= now && !nav.said[k + "n"]) { mark(["n", "m", "f"]); navSay(what); }
+    else if (dNext <= near && dNext > now && !nav.said[k + "m"]) { mark(["m", "f"]); navSay(`In ${spokenDist(dNext)}, ${lcFirst(what)}`); }
+    else if (dNext <= far && dNext > near * 1.6 && !nav.said[k + "f"]) { mark(["f"]); navSay(`In ${spokenDist(dNext)}, ${lcFirst(what)}`); }
+  }
+  // Time left: the rest of this step, plus the steps after it.
+  let cur = 0;
+  for (let j = 0; j < rt.steps.length; j++) if (rt.steps[j].at <= nav.along) cur = j;
+  const st = rt.steps, stepLen = ((st[cur + 1]?.at ?? rt.total) - st[cur].at) || 1;
+  let left = st[cur].dur * Math.max(0, 1 - (nav.along - st[cur].at) / stepLen);
+  for (let j = cur + 1; j < st.length; j++) left += st[j].dur;
+  const arrive = new Date(Date.now() + left * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  bar.querySelector(".ar").innerHTML = navArrow(s);
+  bar.querySelector(".dist").textContent = nav.off >= 3 ? "Off route" : fmtDist(dNext);
+  bar.querySelector(".ins").textContent = nav.off >= 3 ? "Finding a new route…" : navText(s);
+  bar.querySelector(".eta").textContent = `Arrive ${arrive} · ${fmtMins(left)} · ${fmtDist(rt.total - nav.along)}`;
+  // The route still ahead.
+  const ahead = [[me.lon, me.lat]];
+  if (nav.off === 0) { const a = P[b.i], c = P[b.i + 1]; ahead[0] = [a.lon + (c.lon - a.lon) * b.t, a.lat + (c.lat - a.lat) * b.t]; }
+  for (let i = nav.seg + 1; i < P.length; i++) ahead.push([P[i].lon, P[i].lat]);
+  if (map._ready) map._ml.getSource("nav")?.setData({ type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: ahead } });
+  // Keep the convoy up to date with a destination we sent (late joiners get it too).
+  if (nav.dest.shared && Date.now() - navShareAt > 90000) shareDest(nav.dest);
+}
+function navArrived() {
+  if (nav.arrived) return;
+  nav.arrived = true;
+  navSay(`You have arrived at ${nav.dest.n}`);
+  toast(`🏁 Arrived at ${nav.dest.n}`);
+  const bar = $("navBar");
+  bar.querySelector(".ar").innerHTML = navArrow({ type: "arrive" });
+  bar.querySelector(".dist").textContent = "Arrived";
+  bar.querySelector(".ins").textContent = nav.dest.n;
+  bar.querySelector(".eta").textContent = "";
+  setTimeout(() => { if (nav.arrived) endNav(true); }, 8000);
+}
+
 // ---------- the More menu
 
 $("moreSel").onchange = () => {
@@ -3417,6 +3805,7 @@ function tacTick() {
   const t = Date.now();
   recordTracks();
   checkCams();
+  navUpdate();
   if (rp.open && rp.live) { updateTrkLabels(); renderTracks(); }
   if (sosOn && role() === "car" && t - sosLastSent > SOS_REPEAT_MS) { sosLastSent = t; sendSos(true); }
   // Re-share every marker now and then, so late joiners get them all.
@@ -3686,6 +4075,7 @@ $("btnWpt").onclick = () => {
 map.on("click", (e) => {
   if (drw.kind) drawClick(e.latlng);
   else if (los.on) losClick(e.latlng);
+  else if (navPick) { navPick = false; document.body.classList.remove("placing"); chooseDest({ lat: e.latlng.lat, lon: e.latlng.lng, n: "Map point" }); }
   else if (rb.on) rbClick(e.latlng);
   else if (placing) openWaypoint(e.latlng);
   else { const d = drawingAt(e.latlng); if (d) openDrawCard(d, e.latlng); }
