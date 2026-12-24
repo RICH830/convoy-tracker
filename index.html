@@ -241,6 +241,24 @@ body.avgz #avgBar { display: flex; }
 #avgBar.over .avg { background: #c62828; }
 #avgBar .v { font-size: 24px; font-weight: 900; line-height: 1; }
 #avgBar .l { font-size: 11px; opacity: .9; }
+/* find fuel */
+#fuelList { max-height: 52vh; overflow-y: auto; margin-top: 8px; }
+.frow { display: flex; gap: 10px; align-items: center; padding: 10px 4px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.frow .ic { width: 34px; height: 34px; flex: none; border-radius: 50%; background: #00796b; color: #fff; display: grid; place-items: center; font-size: 17px; }
+.frow .t { flex: 1; min-width: 0; }
+.frow .t b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frow .t small { color: var(--muted); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.frow .r { text-align: right; white-space: nowrap; }
+.frow .r b { display: block; font-size: 17px; }
+.frow .r small { color: var(--muted); }
+.frow.open { background: var(--bg); }
+.fact { display: flex; gap: 6px; padding: 6px 4px 10px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.fact button { flex: 1; min-height: 40px; }
+.fopts { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; font-size: 14px; color: var(--muted); }
+.fopts label { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
+.fopts select { font: inherit; min-height: 34px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); padding: 2px 6px; }
+#navBar .btns { display: grid; grid-template-columns: auto auto; gap: 6px; }
+#navBar #navEnd { grid-column: 1 / span 2; }
 #navOffer { display: none; background: #e8f5e9; color: #1b5e20; padding: 8px 12px; gap: 8px; align-items: center; font-weight: 600; }
 #navOffer span { flex: 1; }
 #navOffer button { min-height: 34px; padding: 3px 10px; }
@@ -398,7 +416,7 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
 <div id="navBar">
   <svg class="ar" viewBox="0 0 52 52" aria-hidden="true"></svg>
   <div class="mid"><div class="dist"></div><div class="ins"></div><div class="eta"></div></div>
-  <div class="btns"><button id="navMute" aria-label="Voice on or off">🔊</button><button id="navEnd">End</button></div>
+  <div class="btns"><button id="navMute" aria-label="Voice on or off">🔊</button><button id="navFuel" aria-label="Find fuel">⛽</button><button id="navEnd">End</button></div>
 </div>
 <div id="avgBar">
   <div class="sign">?</div>
@@ -495,6 +513,17 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
   <label class="check"><input type="checkbox" id="navShare" checked> Send the destination to the convoy</label>
   <p class="hint" style="margin-top:2px">Directions need signal to plan the route; they keep going through short gaps.</p>
   <div class="row"><button id="navClose">Close</button></div>
+</dialog>
+
+<dialog id="dlgFuel">
+  <h2 id="fuelTitle">⛽ Find fuel</h2>
+  <div class="fopts">
+    <span id="fuelFor"></span>
+    <label>Up to <select id="fuelMax"><option value="300">5 min</option><option value="600" selected>10 min</option><option value="900">15 min</option></select> off route</label>
+  </div>
+  <div id="fuelList"></div>
+  <p class="hint" id="fuelNote"></p>
+  <div class="row"><button id="fuelClose">Close</button></div>
 </dialog>
 
 <dialog id="dlgLos">
@@ -604,6 +633,8 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
       offers faster routes as you drive. <a href="https://developer.tomtom.com/" target="_blank" rel="noopener">Get a free key</a>. The key stays on this phone.</p>
     <input id="ttKey" type="password" placeholder="Paste your TomTom API key" autocomplete="off" autocapitalize="off" spellcheck="false">
     <div style="display:flex;gap:10px;align-items:center;margin-top:6px"><button type="button" id="ttTest">Test key</button><span id="ttMsg" class="hint" style="margin:0"></span></div>
+    <label style="margin-top:12px">⛽ My fuel (for Find fuel)</label>
+    <div class="seg" id="fuelSeg"><button type="button" data-v="Petrol">Petrol</button><button type="button" data-v="Diesel">Diesel</button><button type="button" data-v="any">Any</button></div>
     <label class="check"><input type="checkbox" id="showTraffic"> Show traffic flow on the map (green to red)</label>
     <h3>Show on map</h3>
     <label class="check"><input type="checkbox" id="showFuel"> ⛽ Fuel stations</label>
@@ -3442,6 +3473,7 @@ function openNav() {
   const q = $("navQuick");
   let h = "";
   if (wpt.active) h += `<button data-k="wpt">📍 The convoy pin: ${esc(wpt.label || "Waypoint")}<small>Set by ${esc(whoSet(wpt))}${me ? " · " + fmtDist(distM(me, wpt)) + " away" : ""}</small></button>`;
+  h += `<button data-k="fuel">⛽ Find fuel near me</button>`;
   h += `<button data-k="pick">👆 Choose on the map</button>`;
   if (navRecent.length) h += `<h3>Recent</h3>` + navRecent.map((r, i) => `<button data-k="r${i}">🕘 ${esc(r.n)}<small>${esc(r.sub || "")}</small></button>`).join("");
   q.innerHTML = h;
@@ -3451,6 +3483,7 @@ function openNav() {
 $("navQuick").onclick = (e) => {
   const k = e.target.closest("button")?.dataset.k;
   if (!k) return;
+  if (k === "fuel") { $("dlgNav").close(); openFuel(); return; }
   if (k === "wpt") chooseDest({ lat: wpt.lat, lon: wpt.lon, n: wpt.label || "Waypoint" });
   else if (k === "pick") { $("dlgNav").close(); navPick = true; document.body.classList.add("placing"); setFollow(false, true); toast("Tap the map where you want to go"); }
   else chooseDest(navRecent[+k.slice(1)]);
@@ -3551,6 +3584,7 @@ function endNav(quiet) {
   if (!nav.on) return;
   nav.on = false;
   nav.marker?.remove();
+  nav.viaMarker?.remove(); nav.viaMarker = null; nav.via = null;
   document.body.classList.remove("nav");
   if (map._ready) map._ml.getSource("nav")?.setData({ type: "FeatureCollection", features: [] });
   if (navFaster) endFasterOffer();
@@ -3568,11 +3602,12 @@ async function fetchNavRoute() {
   nav.fetching = true;
   const dest = nav.dest;
   if (ttKey) {
-    const tt = await ttRoute(me, dest);
+    const tt = await ttRoute(me, dest, false, nav.via);
     if (tt && nav.on && nav.dest === dest) { setNavRoute(tt); nav.fetching = false; return; }
   }
-  let url = `${NAV_ROUTER}${me.lon},${me.lat};${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true`;
-  if ((me.speed || 0) > 3) url += `&bearings=${Math.round(me.heading || 0) % 360},60;`;   // don't route through a U-turn
+  const via = nav.via ? `${nav.via.lon},${nav.via.lat};` : "";
+  let url = `${NAV_ROUTER}${me.lon},${me.lat};${via}${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true`;
+  if ((me.speed || 0) > 3) url += `&bearings=${Math.round(me.heading || 0) % 360},60;` + (via ? ";" : "");   // don't route through a U-turn
   try {
     const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 12000);
     const r = await fetch(url, { signal: ctl.signal });
@@ -3591,13 +3626,16 @@ function setNavRoute(route, how) {
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + distM(pts[i - 1], pts[i]));
   let from = 0;
-  const steps = route.legs[0].steps.map(st => {
+  const legs = route.legs, viaName = nav.via?.n;
+  const allSteps = legs.flatMap((l, li) => l.steps.filter(st => !(li > 0 && st.maneuver.type === "depart"))
+    .map(st => li < legs.length - 1 && st.maneuver.type === "arrive" ? { ...st, to: viaName } : st));
+  const steps = allSteps.map(st => {
     const m = st.maneuver, loc = { lat: m.location[1], lon: m.location[0] };
     let bi = from, bd = Infinity;
     for (let i = from; i < Math.min(pts.length, from + 4000); i++) { const d = distM(pts[i], loc); if (d < bd) { bd = d; bi = i; } if (bd < 1) break; }
     from = bi;
     return { type: m.type, mod: m.modifier, exit: m.exit, bb: m.bearing_before, ba: m.bearing_after, name: st.name || "", ref: st.ref || "",
-             exits: st.exits || "", towards: st.destinations || "", dur: st.duration, at: cum[bi],
+             exits: st.exits || "", towards: st.destinations || "", dur: st.duration, at: cum[bi], to: st.to,
              quiet: /^exit (roundabout|rotary)$/.test(m.type) || m.type === "notification" };
   });
   const wasRerouting = !!nav.rt;
@@ -3628,7 +3666,7 @@ function navText(s) {
   const mod = s.mod || "straight", side = /left/.test(mod) ? "left" : /right/.test(mod) ? "right" : "";
   switch (s.type) {
     case "depart": return `Head ${DIRS[POINTS[Math.round(s.ba / 45) % 8]]}` + (road ? " on " + road : "");
-    case "arrive": return `Arrive at ${nav.dest?.n || "your destination"}` + (side ? `, on the ${side}` : "");
+    case "arrive": return `Arrive at ${s.to || nav.dest?.n || "your destination"}` + (side ? `, on the ${side}` : "");
     case "roundabout": case "rotary": case "roundabout turn":
       return s.exit ? `At the roundabout, take the ${ORD[s.exit] || s.exit + "th"} exit${onto}` : `At the roundabout, go ${side || "straight on"}${onto}`;
     case "on ramp": return `Take the slip road${side ? " on the " + side : ""}${onto}`;
@@ -3730,6 +3768,11 @@ function navUpdate() {
     nav.along = rt.cum[b.i] + (rt.cum[b.i + 1] - rt.cum[b.i]) * b.t;
   }
   if (rt.total - nav.along < 25) return navArrived();
+  if (nav.via && distM(me, nav.via) < 60) {
+    navSay(`You've reached ${nav.via.n}. Then on to ${nav.dest.n}`);
+    toast(`⛽ At ${nav.via.n} · then on to ${nav.dest.n}`);
+    nav.via = null; nav.viaMarker?.remove(); nav.viaMarker = null;
+  }
   // The next instruction.
   const k = nextNavStep(nav.along), s = rt.steps[k], dNext = Math.max(0, s.at - nav.along);
   const v = Math.max(me.speed || 0, 8);
@@ -3752,7 +3795,8 @@ function navUpdate() {
   bar.querySelector(".ins").textContent = nav.off >= 3 ? "Finding a new route…" : navText(s);
   const jam = rt.traffic.filter(t => t.b > nav.along).reduce((a, t) => a + (t.delay || 0), 0);
   bar.querySelector(".eta").textContent = `Arrive ${arrive} · ${fmtMins(left)} · ${fmtDist(rt.total - nav.along)}` +
-    (rt.src === "tt" ? (jam >= 60 ? ` · 🚦 +${Math.round(jam / 60)} min traffic` : " · 🚦 clear") : "");
+    (rt.src === "tt" ? (jam >= 60 ? ` · 🚦 +${Math.round(jam / 60)} min traffic` : " · 🚦 clear") : "") +
+    (nav.via ? ` · ⛽ via ${nav.via.n}` : "");
   if (rt.src === "tt" && nav.off === 0 && Date.now() - nav.checkAt > 180000 && !nav.fetching && !navFaster) checkFaster();
   // The route still ahead.
   const ahead = [[me.lon, me.lat]];
@@ -3789,7 +3833,7 @@ const TT_TURN = { TURN_LEFT: ["turn", "left"], TURN_RIGHT: ["turn", "right"], BE
   ENTER_MOTORWAY: ["on ramp", ""], ENTER_FREEWAY: ["on ramp", ""], ENTER_HIGHWAY: ["on ramp", ""], TAKE_EXIT: ["off ramp", ""],
   MOTORWAY_EXIT_LEFT: ["off ramp", "left"], MOTORWAY_EXIT_RIGHT: ["off ramp", "right"], TAKE_FERRY: ["notification", ""],
   ROUNDABOUT_CROSS: ["roundabout", "straight"], ROUNDABOUT_LEFT: ["roundabout", "left"], ROUNDABOUT_RIGHT: ["roundabout", "right"],
-  ROUNDABOUT_BACK: ["roundabout", "uturn"], DEPART: ["depart", ""], ARRIVE: ["arrive", ""], ARRIVE_LEFT: ["arrive", "left"], ARRIVE_RIGHT: ["arrive", "right"] };
+  ROUNDABOUT_BACK: ["roundabout", "uturn"], WAYPOINT_LEFT: ["arrive", "left"], WAYPOINT_RIGHT: ["arrive", "right"], WAYPOINT_REACHED: ["arrive", ""], DEPART: ["depart", ""], ARRIVE: ["arrive", ""], ARRIVE_LEFT: ["arrive", "left"], ARRIVE_RIGHT: ["arrive", "right"] };
 function ttConvert(r) {
   const pts = r.legs.flatMap(l => l.points).map(q => ({ lat: q.latitude, lon: q.longitude }));
   const ins = r.guidance?.instructions || [];
@@ -3802,6 +3846,7 @@ function ttConvert(r) {
     return { maneuver: { type, modifier: mod || undefined, exit: x.roundaboutExitNumber, location: [x.point.longitude, x.point.latitude],
                          bearing_before: 0, bearing_after: type === "depart" ? ba : (ang + 360) % 360 },
              name: x.street || "", ref: (x.roadNumbers || []).join(" / "), exits: x.exitNumber || "", destinations: x.signpostText || "",
+             to: /^WAYPOINT/.test(x.maneuver || "") ? nav.via?.n : undefined,
              duration: Math.max(0, (ins[i + 1]?.travelTimeInSeconds ?? r.summary.travelTimeInSeconds) - (x.travelTimeInSeconds || 0)) };
   });
   if (!steps.length || steps[0].maneuver.type !== "depart") steps.unshift({ maneuver: { type: "depart", location: [pts[0].lon, pts[0].lat], bearing_before: 0,
@@ -3811,9 +3856,10 @@ function ttConvert(r) {
   return { src: "tt", geometry: { coordinates: pts.map(q => [q.lon, q.lat]) }, duration: r.summary.travelTimeInSeconds,
            delay: r.summary.trafficDelayInSeconds || 0, traffic, legs: [{ steps }] };
 }
-async function ttRoute(from, to, quietFail) {
+async function ttRoute(from, to, quietFail, via) {
   const head = (me?.speed || 0) > 3 ? `&vehicleHeading=${Math.round(me.heading || 0) % 360}` : "";
-  const url = `https://api.tomtom.com/routing/1/calculateRoute/${from.lat.toFixed(6)},${from.lon.toFixed(6)}:${to.lat.toFixed(6)},${to.lon.toFixed(6)}/json` +
+  const v = via ? `${via.lat.toFixed(6)},${via.lon.toFixed(6)}:` : "";
+  const url = `https://api.tomtom.com/routing/1/calculateRoute/${from.lat.toFixed(6)},${from.lon.toFixed(6)}:${v}${to.lat.toFixed(6)},${to.lon.toFixed(6)}/json` +
               `?key=${encodeURIComponent(ttKey)}&traffic=true&travelMode=car&routeType=fastest&instructionsType=coded&language=en-GB&sectionType=traffic${head}`;
   try {
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 12000);
@@ -3857,7 +3903,7 @@ function sameWay(route, rt) {
 }
 async function checkFaster() {
   nav.checkAt = Date.now();
-  const dest = nav.dest, r = await ttRoute(me, dest, true);
+  const dest = nav.dest, r = await ttRoute(me, dest, true, nav.via);
   if (!r || !nav.on || nav.dest !== dest || nav.fetching) return;
   const oldLeft = navLeft();
   if (sameWay(r, nav.rt)) { setNavRoute(r, "quiet"); return; }
@@ -3923,6 +3969,113 @@ $("ttTest").onclick = async () => {
       : r.status === 429 ? "⚠️ Key works, but today's free limit is used up" : "⚠️ TomTom replied with error " + r.status;
   } catch (e) { $("ttMsg").textContent = "⚠️ No reply from TomTom (no signal?)"; }
   ttWarned = false;
+};
+
+// ---------- find fuel (TomTom search)
+//
+// Navigating: petrol stations along the rest of the route, with the time each adds (TomTom's along-route
+// search), in the order you reach them. Not navigating: the nearest stations. TomTom's fuel prices need a
+// paid TomTom plan (a free key is refused), so prices aren't shown.
+
+let myFuel = "any";
+try { myFuel = ["Petrol", "Diesel", "any"].includes(localStorage.getItem("myFuel")) ? localStorage.getItem("myFuel") : "any"; } catch (e) {}
+const setFuelPref = (v) => { myFuel = v; try { localStorage.setItem("myFuel", v); } catch (e) {}
+  document.querySelectorAll("#fuelSeg button").forEach(b => b.classList.toggle("on", b.dataset.v === v)); };
+setFuelPref(myFuel);
+$("fuelSeg").onclick = (e) => { const v = e.target.closest("button")?.dataset.v; if (v) setFuelPref(v); };
+const TRUCK_ONLY = /\b(AS ?24|truck ?stop|keyfuels|uk fuels|fuelgenie|diesel ?direct)\b/i;
+let fuelRes = [], fuelOpen = -1;
+
+function openFuel() {
+  if (!ttKey) { toast("⛽ Find fuel uses TomTom: add your key in ⚙ Settings → Map → Live traffic"); return; }
+  if (!me) { toast("Waiting for GPS…"); return; }
+  $("dlgFuel").showModal();
+  searchFuel();
+}
+$("navFuel").onclick = openFuel;
+$("fuelClose").onclick = () => $("dlgFuel").close();
+$("fuelMax").onchange = () => searchFuel();
+
+async function searchFuel() {
+  const along = nav.on && nav.rt && nav.off === 0;
+  $("fuelTitle").textContent = along ? "⛽ Fuel along your route" : "⛽ Fuel near you";
+  $("fuelMax").parentElement.style.display = along ? "" : "none";
+  $("fuelFor").textContent = myFuel === "any" ? "" : `Selling ${myFuel.toLowerCase()} ·`;
+  $("fuelList").innerHTML = `<p class="hint">Looking…</p>`;
+  $("fuelNote").textContent = "";
+  fuelOpen = -1;
+  const k = encodeURIComponent(ttKey);
+  let list;
+  try {
+    if (along) {
+      // The rest of the route, thinned to at most 500 points.
+      const P = nav.rt.pts.slice(nav.seg), step = Math.max(1, Math.ceil(P.length / 500));
+      const pts = [{ lat: me.lat, lon: me.lon }, ...P.filter((_, i) => i % step === 0), P[P.length - 1]];
+      const r = await fetch(`https://api.tomtom.com/search/2/searchAlongRoute/petrol%20station.json?key=${k}&maxDetourTime=${$("fuelMax").value}&limit=20&language=en-GB`,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ route: { points: pts.map(q => ({ lat: q.lat, lon: q.lon })) } }) });
+      if (!r.ok) throw new Error(r.status);
+      list = (await r.json()).results || [];
+    } else {
+      const r = await fetch(`https://api.tomtom.com/search/2/nearbySearch/.json?key=${k}&lat=${me.lat}&lon=${me.lon}&radius=16000&categorySet=7311&limit=20&language=en-GB`);
+      if (!r.ok) throw new Error(r.status);
+      list = (await r.json()).results || [];
+    }
+  } catch (e) {
+    $("fuelList").innerHTML = `<p class="hint">${e.message === "403" || e.message === "401" ? "TomTom didn't accept the key." :
+      e.message === "429" ? "Today's free TomTom limit is used up." : "Couldn't search (no signal?)."}</p>`;
+    return;
+  }
+  fuelRes = list.map(x => {
+    const q = { lat: x.position.lat, lon: x.position.lon };
+    let ahead = null;
+    if (along) {   // where it is along the route, by the nearest route point
+      const P = nav.rt.pts; let bi = nav.seg, bd = Infinity;
+      for (let i = nav.seg; i < P.length; i++) { const d = distM(q, P[i]); if (d < bd) { bd = d; bi = i; } }
+      ahead = Math.max(0, nav.rt.cum[bi] - nav.along);
+    }
+    const brand = x.poi?.brands?.[0]?.name, name = x.poi?.name || brand || "Fuel station";
+    return { ...q, name: name.replace(/\s*(Gas Station\/C-Store|Gas\/C-Store)\s*/i, "").trim() || name, brand,
+             where: [x.address?.streetName, x.address?.municipality].filter(Boolean).join(", "),
+             fuels: x.fuelTypes || [], detour: x.detourTime, ahead, dist: distM(me, q) };
+  }).filter(f => !TRUCK_ONLY.test(f.name + " " + (f.brand || "")))
+    .filter(f => myFuel === "any" || !f.fuels.length || f.fuels.includes(myFuel))
+    .sort((a, b) => along ? a.ahead - b.ahead : a.dist - b.dist);
+  renderFuel(along);
+}
+function renderFuel(along) {
+  if (!fuelRes.length) {
+    $("fuelList").innerHTML = `<p class="hint">No ${myFuel === "any" ? "" : myFuel.toLowerCase() + " "}stations found${along ? " within that time off the route" : " within 10 miles"}.</p>`;
+    return;
+  }
+  $("fuelList").innerHTML = fuelRes.map((f, i) => {
+    const right = along ? `<b>${f.detour == null ? "–" : f.detour < 45 ? "On route" : "+" + Math.round(f.detour / 60) + " min"}</b><small>in ${fmtDist(f.ahead)}</small>`
+                        : `<b>${fmtDist(f.dist)}</b><small>${POINTS[Math.round(bearing(me, f) / 45) % 8]}</small>`;
+    const row = `<div class="frow${i === fuelOpen ? " open" : ""}" data-i="${i}"><div class="ic">⛽</div>
+      <div class="t"><b>${esc(f.name)}</b><small>${esc(f.where || "")}${f.fuels.length ? " · " + esc(f.fuels.join(", ")) : ""}</small></div><div class="r">${right}</div></div>`;
+    const acts = i !== fuelOpen ? "" : `<div class="fact">${nav.on ? `<button class="primary" data-a="stop">🧭 Add as a stop</button>` : `<button class="primary" data-a="go">🧭 Go here</button>`}` +
+      `<button data-a="pin">📍 Send to convoy</button><button data-a="show">🗺 Show</button></div>`;
+    return row + acts;
+  }).join("");
+  $("fuelNote").textContent = (along ? "Time off route is the extra time the stop adds, with traffic. " : "") + "Prices aren't available with a free TomTom key.";
+}
+$("fuelList").onclick = (e) => {
+  const a = e.target.closest("button[data-a]")?.dataset.a;
+  const along = nav.on && nav.rt && nav.off === 0;
+  if (!a) { const r = e.target.closest(".frow"); if (r) { fuelOpen = +r.dataset.i === fuelOpen ? -1 : +r.dataset.i; renderFuel(along); } return; }
+  const f = fuelRes[fuelOpen];
+  if (!f) return;
+  $("dlgFuel").close();
+  const label = ("⛽ " + f.name).slice(0, 18);
+  if (a === "stop") {
+    nav.via = { lat: f.lat, lon: f.lon, n: f.name };
+    nav.viaMarker?.remove();
+    nav.viaMarker = L.marker([f.lat, f.lon], { zIndexOffset: 390, icon: L.divIcon({ className: "", html: `<div class="navdest" style="border-color:#00796b">⛽</div>`, iconSize: [30, 30], iconAnchor: [15, 15] }) }).addTo(map);
+    nav.rerouteAt = Date.now(); nav.rt = null;
+    toast(`⛽ Stopping at ${f.name} on the way`);
+    fetchNavRoute().then(() => { if (nav.rt) navSay(`Added a stop at ${f.name}. ${navText(nav.rt.steps[nextNavStep(0)])}`); });
+  } else if (a === "go") chooseDest({ lat: f.lat, lon: f.lon, n: f.name, sub: f.where });
+  else if (a === "pin") { if (role() === "car") sendWaypoint(true, f.lat, f.lon, label); else toast("Only a car can drop the convoy pin"); }
+  else { setFollow(false, true); map.setView([f.lat, f.lon], 16); }
 };
 
 function navArrived() {
