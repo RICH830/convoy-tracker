@@ -48,6 +48,25 @@ button.alert-on { background: var(--bad); border-color: var(--bad); color: #fff;
 .pill.ok { color: var(--ok); border-color: var(--ok); }
 .pill.warn { color: var(--warn); border-color: var(--warn); }
 .pill.bad { color: var(--bad); border-color: var(--bad); }
+button.pill.link { min-height: 0; padding: 1px 10px; font-size: 13px; color: var(--accent); border-color: var(--accent); background: none; }
+/* appearance choice */
+.seg { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-top: 6px; }
+.seg button { flex: 1; border: none; border-radius: 0; min-height: 40px; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--accent); color: #fff; font-weight: 700; }
+/* speedometer and speed limit */
+#speedo { display: none; position: absolute; left: 12px; bottom: 16px; z-index: 840; align-items: flex-end; gap: 6px; pointer-events: none; }
+body.has-speed:not(.tac):not(.trk) #speedo { display: flex; }
+body.has-speed:not(.tac) #btnMe { bottom: 92px; }
+#speedo .sp { background: var(--panel); color: var(--text); border-radius: 14px; padding: 4px 10px 3px; min-width: 64px; text-align: center;
+  box-shadow: 0 1px 6px rgba(0,0,0,.35); }
+#speedo .sp b { display: block; font-size: 28px; font-weight: 900; line-height: 1; }
+#speedo .sp span { font-size: 11px; color: var(--muted); }
+#speedo .lim { display: none; width: 50px; height: 50px; border-radius: 50%; background: #fff; border: 6px solid #e53935; color: #111;
+  font-size: 20px; font-weight: 900; place-items: center; box-sizing: border-box; box-shadow: 0 1px 6px rgba(0,0,0,.35); }
+#speedo.has-lim .lim { display: grid; }
+#speedo.over .sp { background: #c62828; color: #fff; }
+#speedo.over .sp span { color: #fff; }
 #banner { display: none; background: var(--bad); color: #fff; font-weight: 700; padding: 10px 12px; text-align: center; z-index: 1000; }
 #map { flex: 1; min-height: 0; }
 #list { max-height: 38vh; overflow-y: auto; background: var(--panel); border-top: 1px solid var(--line);
@@ -342,7 +361,6 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     <option value="convoy">🚗 Convoy</option>
     <option value="tac">🎯 Tactical</option>
   </select>
-  <button id="btnConnect" class="primary">Connect unit</button>
   <button id="btnView" title="Switch between following you and showing everyone">Fit all</button>
   <button id="btnAlert" class="convoy-only" title="Tell the convoy you need to stop">Need stop</button>
   <button id="btnMsg" title="Chat with the convoy">💬 Chat<span id="msgCount" hidden></span></button>
@@ -406,6 +424,7 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
   <div id="edges"></div>
   <button id="btnMe" aria-label="Re-centre on me"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round">
     <circle cx="12" cy="12" r="6.5"/><circle class="c" cx="12" cy="12" r="2.2" stroke="none"/><path d="M12 1.5v3.5M12 19v3.5M1.5 12H5M19 12h3.5"/></svg></button>
+  <div id="speedo" class="convoy-only" aria-live="off"><div class="sp"><b>0</b><span>mph</span></div><div class="lim"></div></div>
   <div id="gridBar" class="tac-only">
     <button id="btnGrid" title="Grid reference at the crosshair. Tap to copy.">—</button>
     <button id="btnGridFmt" title="Change grid format">MGRS</button>
@@ -563,6 +582,8 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     <label for="cfgName">Name (shown to everyone, max 12 characters)</label>
     <input id="cfgName" maxlength="12" autocomplete="off">
     <div id="cfgCarOnly">
+    <button type="button" id="btnConnect" class="primary wide" style="margin-top:12px">📡 Connect LoRa unit</button>
+    <p class="hint" style="margin-top:4px">Pairs this phone with the convoy's LoRa unit by Bluetooth. You can also tap "Connect unit" on the main screen.</p>
     <label for="cfgSlot">Slot (each car needs a different one)</label>
     <select id="cfgSlot"></select>
     <label for="cfgNet">Convoy group ID (same for every car, 0–255)</label>
@@ -574,7 +595,11 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
       Changing the group ID clears the list of heard cars.</p>
     </div>
     <div class="stab" data-tab="map">
-    <h3 class="first">Show on map</h3>
+    <h3 class="first">Appearance</h3>
+    <div class="seg" id="themeSeg"><button type="button" data-v="light">☀️ Light</button><button type="button" data-v="dark">🌙 Dark</button><button type="button" data-v="auto">🌗 Auto</button></div>
+    <p class="hint" style="margin-top:4px">Dark is easier on the eyes at night. Auto goes dark from sunset to sunrise where you are.</p>
+    <label class="check"><input type="checkbox" id="showSpeed"> 🚗 Show my speed and the speed limit (Convoy mode)</label>
+    <h3>Show on map</h3>
     <label class="check"><input type="checkbox" id="showFuel"> ⛽ Fuel stations</label>
     <label class="check"><input type="checkbox" id="showCams"> 📷 Speed cameras (warns you when one is ahead; shows how far through an average-speed zone you are)</label>
     <p class="hint" style="margin-top:2px">These change straight away. Speed cameras come from OpenStreetMap, so some may be missing;
@@ -1368,8 +1393,9 @@ function renderEdges() {
     return t < W ? [x0 + t, y0] : t < W + H ? [x1, y0 + t - W] : t < 2 * W + H ? [x1 - (t - W - H), y1] : [x0, y1 - (t - 2 * W - H)]; };
   // Places a dot can't go: on top of the map's buttons, the grid readout or the credits.
   const mr = map.getContainer().getBoundingClientRect();
-  const blocks = [...document.querySelectorAll("#map .leaflet-control, #map .maplibregl-ctrl, #gridBar, #btnMe")].filter(e => e.offsetParent)
-    .map(e => { const r = e.getBoundingClientRect(); return [r.left - mr.left - 22, r.top - mr.top - 22, r.right - mr.left + 22, r.bottom - mr.top + 22]; });
+  const blocks = [...document.querySelectorAll("#map .leaflet-control, #map .maplibregl-ctrl, #gridBar, #btnMe, #speedo")].filter(e => e.offsetParent)
+    .map(e => { const r = e.getBoundingClientRect(), m = /btnMe|speedo/.test(e.id) ? 36 : 22;   // more room by the round buttons
+                return [r.left - mr.left - m, r.top - mr.top - m, r.right - mr.left + m, r.bottom - mr.top + m]; });
   const free = (t) => { const [x, y] = fromT(t); return !blocks.some(([a, b, c, d]) => x > a && x < c && y > b && y < d); };
 
   const placed = [];
@@ -1558,7 +1584,7 @@ function renderStatus(others) {
   }
   if (netPill) parts.push(netPill);
   if (!dev || !status) {
-    parts.push(!dev ? `<span>No unit</span>` : `<span class="pill warn">${connecting ? "Connecting…" : "Waiting for unit"}</span>`);
+    parts.push(!dev ? `<button type="button" class="pill link" id="stConnect">📡 Connect unit</button>` : `<span class="pill warn">${connecting ? "Connecting…" : "Waiting for unit"}</span>`);
     if (!dev && selfSlot() >= 0) parts.push(`<span>Slot <b>${selfSlot() + 1}</b></span>`);
     parts.push(me ? `<span>Phone GPS ±${Math.round(me.acc)} m</span>` : `<span class="pill warn">No GPS</span>`);
     el.innerHTML = parts.join("");
@@ -3733,6 +3759,150 @@ function navArrived() {
   setTimeout(() => { if (nav.arrived) endNav(true); }, 8000);
 }
 
+// ---------- appearance: light, dark, or automatic (dark from sunset to sunrise)
+//
+// The app's own colours follow data-theme on the page. The road map is recoloured in place (rather than
+// swapping map styles, which would drop the route, cameras and drawings drawn on top of it).
+
+let themePref = "auto", themeDark = null, themeCheckAt = 0;
+try { themePref = ["light", "dark", "auto"].includes(localStorage.getItem("theme")) ? localStorage.getItem("theme") : "auto"; } catch (e) {}
+function sunUp(lat, lon, d = new Date()) {
+  const rad = Math.PI / 180, day = (d - Date.UTC(d.getUTCFullYear(), 0, 0)) / 864e5;
+  const decl = -23.44 * Math.cos(rad * 360 / 365 * (day + 10));
+  const B = rad * 360 / 365 * (day - 81), eot = 9.87 * Math.sin(2 * B) - 7.53 * Math.cos(B) - 1.5 * Math.sin(B);
+  const mins = d.getUTCHours() * 60 + d.getUTCMinutes() + eot + 4 * lon, H = rad * (mins / 4 - 180);
+  const el = Math.asin(Math.sin(rad * lat) * Math.sin(rad * decl) + Math.cos(rad * lat) * Math.cos(rad * decl) * Math.cos(H)) / rad;
+  return el > -0.833;
+}
+function wantDark() {
+  if (themePref !== "auto") return themePref === "dark";
+  let p = me;
+  try { if (!p && map._ready) p = { lat: map.getCenter().lat, lon: map.getCenter().lng }; } catch (e) {}
+  if (p && (me || map.getZoom() > 6)) return !sunUp(p.lat, p.lon);
+  return matchMedia("(prefers-color-scheme: dark)").matches;
+}
+function applyTheme(force) {
+  const dark = wantDark();
+  if (dark === themeDark && !force) return;
+  themeDark = dark;
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#161b22" : "#ffffff");
+  map.whenReady(() => mapTheme(dark));
+}
+const THEME_OWN = /^(x-|nav|dr-|draw|tracks|ln\d)/, THEME_PROPS = { background: ["background-color"], fill: ["fill-color", "fill-outline-color"],
+  line: ["line-color"], "fill-extrusion": ["fill-extrusion-color"], symbol: ["text-color", "text-halo-color"], raster: ["raster-brightness-max"] };
+const mapOrig = {};
+function nightColour(l, prop) {
+  const id = l.id;
+  if (prop === "background-color") return "#1c1f24";
+  if (prop === "text-color") return "#d3d7dd";
+  if (prop === "text-halo-color") return "rgba(10,12,15,0.9)";
+  if (l.type === "raster") return /sat/.test(id) ? 0.85 : 0.6;
+  if (l.type === "fill-extrusion") return "#2b2f36";
+  if (/water/.test(id)) return l.type === "line" ? "#1d3c57" : "#0f2233";
+  if (l.type === "fill") {
+    if (/building/.test(id)) return "#2b2f36";
+    if (/park|wood|grass|forest|landcover|wetland|pitch|cemetery|natural/.test(id)) return "#1e2620";
+    return "#22262c";
+  }
+  if (/casing/.test(id)) return "#0c0e11";
+  if (/rail|hatching/.test(id)) return "#3a3f47";
+  if (/boundary/.test(id)) return "#5a616b";
+  if (/motorway/.test(id)) return "#b8862e";
+  if (/trunk|primary/.test(id)) return "#93733a";
+  if (/secondary|tertiary/.test(id)) return "#6b6656";
+  return "#454b54";
+}
+function mapTheme(dark) {
+  const ml = map._ml;
+  for (const l of ml.getStyle().layers) {
+    const props = THEME_PROPS[l.type];
+    if (!props || THEME_OWN.test(l.id) || /shield/.test(l.id)) continue;   // our own layers, and road-number shields, keep their colours
+    for (const prop of props) {
+      const k = l.id + "|" + prop;
+      if (!(k in mapOrig)) mapOrig[k] = ml.getPaintProperty(l.id, prop);
+      if (prop === "fill-outline-color" && mapOrig[k] === undefined) continue;
+      try { ml.setPaintProperty(l.id, prop, dark ? nightColour(l, prop) : mapOrig[k]); } catch (e) {}
+    }
+  }
+}
+function setThemePref(v) {
+  themePref = v;
+  try { localStorage.setItem("theme", v); } catch (e) {}
+  document.querySelectorAll("#themeSeg button").forEach(b => b.classList.toggle("on", b.dataset.v === v));
+  applyTheme(true);
+}
+$("themeSeg").onclick = (e) => { const v = e.target.closest("button")?.dataset.v; if (v) setThemePref(v); };
+setThemePref(themePref);
+
+// ---------- speedometer and speed limit (Convoy mode)
+//
+// Limits come from OpenStreetMap: the main roads within about a kilometre, looked up again once you've gone
+// 700 m. Inside an average-speed zone, the zone's limit is shown instead.
+
+let showSpeed = true;
+try { showSpeed = localStorage.getItem("showSpeed") !== "0"; } catch (e) {}
+$("showSpeed").checked = showSpeed;
+$("showSpeed").onchange = () => { showSpeed = $("showSpeed").checked; try { localStorage.setItem("showSpeed", showSpeed ? "1" : "0"); } catch (e) {} updateSpeedo(); };
+const lim = { at: null, ways: [], fetching: false, failAt: 0, last: null, lastAt: 0 };
+function parseLimit(m) {
+  const s = String(m || "").trim();
+  if (/^(GB:nsl_single|GB:national|national)$/i.test(s)) return { v: 60, u: "mph" };
+  if (/^(GB:nsl_dual|GB:motorway)$/i.test(s)) return { v: 70, u: "mph" };
+  const n = s.match(/^(\d+)\s*(mph)?$/);
+  return n ? { v: +n[1], u: n[2] ? "mph" : "km/h" } : null;
+}
+async function loadLimits() {
+  if (!me || lim.fetching || !navigator.onLine || Date.now() - lim.failAt < 30000) return;
+  if (lim.at && distM(lim.at, me) < 700) return;
+  lim.fetching = true;
+  const c = { lat: me.lat, lon: me.lon };
+  const q = `[out:json][timeout:20];way(around:1100,${c.lat.toFixed(5)},${c.lon.toFixed(5)})` +
+            `["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link|residential)$"]["maxspeed"];out tags geom;`;
+  let got = null;
+  for (const url of OVERPASS) {
+    try {
+      const r = await fetch(url, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+      if (r.ok) { got = await r.json(); break; }
+    } catch (e) {}
+  }
+  if (got) {
+    lim.ways = (got.elements || []).map(w => ({ l: parseLimit(w.tags?.maxspeed), g: (w.geometry || []).map(q => ({ lat: q.lat, lon: q.lon })) }))
+      .filter(w => w.l && w.g.length > 1);
+    lim.at = c;
+  } else lim.failAt = Date.now();
+  lim.fetching = false;
+}
+function currentLimit() {
+  if (zone.cur) return limNum(zone.cur.z.lim);
+  if (!me) return null;
+  const kx = Math.cos(me.lat * Math.PI / 180) * 111320, ky = 110540, moving = (me.speed || 0) > 3;
+  let best = null, bd = Math.max(20, Math.min(40, (me.acc || 10) + 10));
+  for (const w of lim.ways) for (let i = 0; i < w.g.length - 1; i++) {
+    const A = w.g[i], B = w.g[i + 1];
+    const ax = (A.lon - me.lon) * kx, ay = (A.lat - me.lat) * ky, bx = (B.lon - me.lon) * kx, by = (B.lat - me.lat) * ky;
+    const vx = bx - ax, vy = by - ay, L2 = vx * vx + vy * vy, t = L2 ? Math.max(0, Math.min(1, -(ax * vx + ay * vy) / L2)) : 0;
+    const d = Math.hypot(ax + vx * t, ay + vy * t);
+    if (d >= bd) continue;
+    if (moving) { const off = angDiff(bearing(A, B), me.heading || 0); if (Math.min(off, 180 - off) > 35) continue; }   // a road crossing ours
+    bd = d; best = w.l;
+  }
+  if (best) { lim.last = best; lim.lastAt = Date.now(); return best; }
+  return Date.now() - lim.lastAt < 8000 ? lim.last : null;   // ride over short gaps (junctions, bridges)
+}
+function updateSpeedo() {
+  const show = showSpeed && role() === "car" && !!me;
+  document.body.classList.toggle("has-speed", show);
+  if (!show) return;
+  loadLimits();
+  const L = currentLimit(), u = L?.u || "mph", v = (me.speed || 0) * (u === "km/h" ? 3.6 : 2.23694), el = $("speedo");
+  el.querySelector("b").textContent = Math.round(v);
+  el.querySelector("span").textContent = u;
+  el.querySelector(".lim").textContent = L ? L.v : "";
+  el.classList.toggle("has-lim", !!L);
+  el.classList.toggle("over", !!L && v > L.v + 1);
+}
+
 // ---------- the More menu
 
 $("moreSel").onchange = () => {
@@ -4098,6 +4268,8 @@ function tacTick() {
   recordTracks();
   checkCams();
   navUpdate();
+  updateSpeedo();
+  if (themePref === "auto" && t - themeCheckAt > 60000) { themeCheckAt = t; applyTheme(); }
   if (rp.open && rp.live) { updateTrkLabels(); renderTracks(); }
   if (sosOn && role() === "car" && t - sosLastSent > SOS_REPEAT_MS) { sosLastSent = t; sendSos(true); }
   // Re-share every marker now and then, so late joiners get them all.
@@ -4355,7 +4527,8 @@ function stopDemo() {
 
 // ---------------------------------------------------------------- wire up
 
-$("btnConnect").onclick = connect;
+$("btnConnect").onclick = () => { $("dlg").close(); connect(); };
+$("status").addEventListener("click", (e) => { if (e.target.closest("#stConnect")) connect(); });
 $("btnView").onclick = () => setFollow(!follow);
 $("btnAlert").onclick = () => { alertOn = !alertOn; renderAlertBtn(); lastSent = 0; sendPos(false); render(); };
 $("btnSettings").onclick = openSettings;
