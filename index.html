@@ -262,6 +262,18 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
   color: #fff; font-size: 11px; font-weight: 800; }
 #msgCount[hidden] { display: none; }
 #dlgMsg .quick button { min-height: 44px; }
+/* tracks and replay */
+#trkPanel { display: none; position: absolute; left: 8px; right: 8px; bottom: 8px; z-index: 860; background: var(--panel);
+  color: var(--text); border-radius: 14px; box-shadow: var(--shadow); padding: 10px 12px; font-size: 14px; }
+body.trk #trkPanel { display: block; }
+body.trk #gridBar { display: none; }
+#trkPanel .r { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+#trkPanel input[type=range] { flex: 1; min-width: 160px; }
+#trkPanel button, #trkPanel select { min-height: 36px; padding: 4px 10px; font: inherit; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--panel); color: var(--text); }
+#trkTime { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 120px; }
+body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-marker .tp { opacity: .25; }
+.ghost .c { border-style: dashed !important; box-shadow: 0 0 0 3px rgba(255,255,255,.7), 0 1px 6px rgba(0,0,0,.6); }
 #msg { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 8px 14px; border-radius: 10px; display: none; z-index: 2000; max-width: calc(100vw - 32px); }
 </style>
@@ -306,6 +318,19 @@ body.hide-menu { padding-top: env(safe-area-inset-top); }
 <div id="sosBar"></div>
 <div id="banner"></div>
 <div id="map"><div id="placeHint">Tap the map to drop the pin</div>
+  <div id="trkPanel">
+    <div class="r" style="justify-content:space-between;margin-bottom:6px">
+      <b>⏱ Tracks &amp; replay</b>
+      <label class="check" style="margin:0"><input type="checkbox" id="trkShow"> Show trails</label>
+      <button id="trkClose">Close</button>
+    </div>
+    <div class="r">
+      <button id="trkPlay" aria-label="Play">▶</button>
+      <input type="range" id="trkSlider" min="0" max="1000" value="1000" aria-label="Replay time">
+      <select id="trkSpeed" aria-label="Replay speed"><option value="10">10×</option><option value="60" selected>60×</option><option value="300">300×</option></select>
+    </div>
+    <div class="r" style="margin-top:4px;color:var(--muted)"><span id="trkTime">Live</span><span id="trkInfo"></span></div>
+  </div>
   <div id="drawBar"><span id="drawMsg"></span><button id="drUndo">Undo</button><button id="drDone">Done</button><button id="drCancel">Cancel</button></div>
   <div id="xhair" class="tac-only"></div>
   <div id="edges"></div>
@@ -2833,7 +2858,134 @@ $("moreSel").onchange = () => {
   else if (v === "offline") openOffline();
   else if (v === "los") startLos();
 };
-function openTracks() { toast("Tracks & replay: coming next"); }
+// ---------- breadcrumb tracks and replay
+//
+// Every 5 s this device notes where everyone (and you) is, and keeps 3 hours of it. The panel shows long
+// trails, and replays: drag the slider or press play, and faded "ghost" dots show where everyone was.
+
+const TRACK_KEEP_MS = 3 * 3600e3, TRACK_EVERY_MS = 5000;
+let tracks = {};   // key -> { name, color, pts: [[t, lat, lon], ...] }
+try { tracks = JSON.parse(localStorage.getItem("tracks") || "{}"); } catch (e) {}
+let trackAt = 0, trackSavedAt = 0, trackDirty = true;
+const rp = { open: false, live: true, t: 0, playing: false, timer: null, ghosts: new Map() };
+
+function recordTracks() {
+  const t = Date.now();
+  if (t - trackAt < TRACK_EVERY_MS) return;
+  trackAt = t;
+  const add = (key, name, color, lat, lon) => {
+    const tr = tracks[key] || (tracks[key] = { name, color, pts: [] });
+    tr.name = name; tr.color = color;
+    const last = tr.pts[tr.pts.length - 1];
+    if (!last || Math.abs(last[1] - lat) > 1e-5 || Math.abs(last[2] - lon) > 1e-5 || t - last[0] > 60000) tr.pts.push([t, +lat.toFixed(5), +lon.toFixed(5)]);
+  };
+  for (const u of units.values()) {
+    if (u.slot === selfSlot() || !u.shown || !u.fix || u.lost || u.stale) continue;
+    add("u" + u.slot, u.name, tacMode() ? (TEAMS[u.team ?? 0] || TEAMS[0]).c : u.color, u.shown.lat, u.shown.lon);
+  }
+  if (me && role() === "car") add("me", "You", selfSlot() >= 0 ? COLORS[selfSlot()] : "#555", me.lat, me.lon);
+  for (const [k, tr] of Object.entries(tracks)) {
+    while (tr.pts.length && t - tr.pts[0][0] > TRACK_KEEP_MS) tr.pts.shift();
+    if (!tr.pts.length) delete tracks[k];
+  }
+  trackDirty = true;
+  if (t - trackSavedAt > 30000) { trackSavedAt = t; try { localStorage.setItem("tracks", JSON.stringify(tracks)); } catch (e) {} }
+}
+
+function trackSpan() {
+  let a = Infinity, b = -Infinity;
+  for (const tr of Object.values(tracks)) if (tr.pts.length) { a = Math.min(a, tr.pts[0][0]); b = Math.max(b, tr.pts[tr.pts.length - 1][0]); }
+  return a < b ? [a, b] : null;
+}
+// Where a track was at time t (null if before it starts or more than 2 minutes after it ends).
+function trackPos(tr, t) {
+  const p = tr.pts;
+  if (!p.length || t < p[0][0] || t > p[p.length - 1][0] + 120000) return null;
+  let lo = 0, hi = p.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (p[m][0] <= t) lo = m; else hi = m; }
+  const a = p[lo], b = p[Math.min(hi, p.length - 1)], f = b[0] > a[0] ? Math.min(1, Math.max(0, (t - a[0]) / (b[0] - a[0]))) : 0;
+  return { lat: a[1] + (b[1] - a[1]) * f, lon: a[2] + (b[2] - a[2]) * f };
+}
+
+map.whenReady(() => {
+  map._ml.addSource("tracks", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+  map._ml.addLayer({ id: "tracks", type: "line", source: "tracks", paint: { "line-color": ["get", "c"], "line-width": 3, "line-opacity": 0.6 },
+                     layout: { "line-cap": "round", "line-join": "round" } }, map._ml.getLayer("dr-fill") ? "dr-fill" : undefined);
+});
+
+function renderTracks() {
+  if (!map._ready || !map._ml.getSource("tracks")) return;
+  const show = rp.open && ($("trkShow").checked || !rp.live);
+  if (!trackDirty && !rp.open) return;
+  trackDirty = false;
+  const until = rp.live ? Infinity : rp.t;
+  const features = show ? Object.values(tracks).map(tr => ({ type: "Feature", properties: { c: tr.color },
+    geometry: { type: "LineString", coordinates: tr.pts.filter(q => q[0] <= until).map(q => [q[2], q[1]]) } })).filter(f => f.geometry.coordinates.length > 1) : [];
+  map._ml.getSource("tracks").setData({ type: "FeatureCollection", features });
+  // Ghost dots during replay.
+  const seen = new Set();
+  if (!rp.live) for (const [k, tr] of Object.entries(tracks)) {
+    const pos = trackPos(tr, rp.t);
+    if (!pos) continue;
+    seen.add(k);
+    const g = rp.ghosts.get(k) || { marker: null, html: "" };
+    placeMarker(g, pos, `<div class="mk ghost"><div class="c" style="background:${tr.color}">${esc(k === "me" ? "Me" : initials(tr.name))}</div></div>`, 1500,
+                () => `<b>${esc(tr.name)}</b><br>${new Date(rp.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`);
+    rp.ghosts.set(k, g);
+  }
+  for (const [k, g] of rp.ghosts) if (!seen.has(k)) { g.marker?.remove(); rp.ghosts.delete(k); }
+}
+
+function updateTrkLabels() {
+  const span = trackSpan();
+  if (!span) { $("trkTime").textContent = "Nothing recorded yet"; $("trkInfo").textContent = ""; return; }
+  if (rp.live) { $("trkTime").textContent = "Live"; }
+  else {
+    const ago = Math.round((Date.now() - rp.t) / 60000);
+    $("trkTime").textContent = new Date(rp.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) + (ago ? ` (${ago} min ago)` : "");
+  }
+  $("trkInfo").textContent = ` · recorded ${Math.round((span[1] - span[0]) / 60000)} min, ${Object.keys(tracks).length} people`;
+}
+function setReplay(frac) {
+  const span = trackSpan();
+  if (!span || frac >= 0.999) { rp.live = true; document.body.classList.remove("replaying"); }
+  else { rp.live = false; rp.t = span[0] + (span[1] - span[0]) * frac; document.body.classList.add("replaying"); }
+  $("trkSlider").value = Math.round((rp.live ? 1 : frac) * 1000);
+  updateTrkLabels();
+  renderTracks();
+}
+function stopPlay() { rp.playing = false; clearInterval(rp.timer); $("trkPlay").textContent = "▶"; }
+$("trkPlay").onclick = () => {
+  if (rp.playing) return stopPlay();
+  const span = trackSpan();
+  if (!span) return;
+  if (rp.live) setReplay(0);
+  rp.playing = true;
+  $("trkPlay").textContent = "⏸";
+  rp.timer = setInterval(() => {
+    const sp = trackSpan();
+    rp.t += 250 * +$("trkSpeed").value;
+    if (!sp || rp.t >= sp[1]) { stopPlay(); setReplay(1); return; }
+    setReplay((rp.t - sp[0]) / (sp[1] - sp[0]));
+  }, 250);
+};
+$("trkSlider").oninput = () => { stopPlay(); setReplay($("trkSlider").value / 1000); };
+$("trkShow").onchange = () => { try { localStorage.setItem("trkShow", $("trkShow").checked ? "1" : "0"); } catch (e) {} renderTracks(); };
+try { $("trkShow").checked = localStorage.getItem("trkShow") !== "0"; } catch (e) { $("trkShow").checked = true; }
+$("trkClose").onclick = () => {
+  stopPlay();
+  rp.open = false;
+  setReplay(1);
+  document.body.classList.remove("trk");
+  trackDirty = true;
+  renderTracks();
+};
+function openTracks() {
+  rp.open = true;
+  document.body.classList.add("trk");
+  trackDirty = true;
+  setReplay(1);
+}
 function openOffline() { toast("Offline map: coming next"); }
 function startLos() { toast("Line of sight: coming next"); }
 
@@ -2849,6 +3001,8 @@ function tacReceive(o) {
 
 function tacTick() {
   const t = Date.now();
+  recordTracks();
+  if (rp.open && rp.live) { updateTrkLabels(); renderTracks(); }
   if (sosOn && role() === "car" && t - sosLastSent > SOS_REPEAT_MS) { sosLastSent = t; sendSos(true); }
   // Re-share every marker now and then, so late joiners get them all.
   if (net.state === "online" && t - mkLastRefresh > MK_REFRESH_MS) {
