@@ -491,6 +491,11 @@ body.replaying .maplibregl-marker .mk:not(.ghost), body.replaying .maplibregl-ma
     </div>
     <p class="hint">Saved on the unit and on this phone. With no unit, they set who you are on the internet link.
       Changing the group ID clears the list of heard cars.</p>
+    <h3>🗺 Show on map</h3>
+    <label class="check"><input type="checkbox" id="showFuel"> ⛽ Fuel stations</label>
+    <label class="check"><input type="checkbox" id="showCams"> 📷 Speed cameras (warns you when one is ahead)</label>
+    <p class="hint" style="margin-top:2px">These change straight away. Speed cameras come from OpenStreetMap, so some may be missing;
+      they're saved on the phone as you look round, for use with no signal.</p>
     <h3>🎯 Tactical mode</h3>
     <label for="cfgTeam">Team colour</label>
     <select id="cfgTeam"></select>
@@ -819,7 +824,7 @@ function applyLayer() {
     // The topo map has its own names printed on it, so hide the road map's. Bus stops, shops and other
     // points of interest are always hidden: they crowd out the road names.
     for (const l of style.layers) if (l.type === "symbol")
-      ml.setLayoutProperty(l.id, "visibility", LAYERS[layerName]?.names === false || l["source-layer"] === "poi" ? "none" : "visible");
+      if (!l.id.startsWith("x-")) ml.setLayoutProperty(l.id, "visibility", LAYERS[layerName]?.names === false || l["source-layer"] === "poi" ? "none" : "visible");
     tuneRoadNames();
   });
 }
@@ -2907,6 +2912,147 @@ function fenceAlert(name, entered, f) {
   }
 }
 
+// ---------- fuel stations and speed cameras (tick-boxes in Settings)
+//
+// Both come from OpenStreetMap (Overpass), looked up in half-degree squares (about 55 × 35 km) as you look
+// round and kept on the phone for 30 days. (The road map's own data only has fuel at street-level zoom.)
+
+const poiOpt = { fuel: false, cams: false };
+try { Object.assign(poiOpt, JSON.parse(localStorage.getItem("poiOpt") || "{}")); } catch (e) {}
+const OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter"];
+const CAM_CELL = 0.5, CAM_KEEP_MS = 30 * 864e5, CAM_WARN_M = 600;
+let camCells = {};   // "lat,lon" -> { t, pts: [[lat, lon, "30 mph"], ...], fuel: [[lat, lon, "Shell"], ...] }
+try { camCells = JSON.parse(localStorage.getItem("poiCells") || "{}"); } catch (e) {}
+const camLoading = new Set(), camWarned = new Map();
+
+function poiIcon(color, draw) {
+  const S = 2, n = 30 * S, c = document.createElement("canvas");
+  c.width = c.height = n;
+  const g = c.getContext("2d");
+  g.beginPath(); g.arc(n / 2, n / 2, n / 2 - S, 0, Math.PI * 2);
+  g.fillStyle = color; g.fill(); g.lineWidth = 2.5 * S; g.strokeStyle = "#fff"; g.stroke();
+  g.fillStyle = g.strokeStyle = "#fff";
+  draw(g, S);
+  return { width: n, height: n, data: g.getImageData(0, 0, n, n).data };
+}
+function addPoiLayers() {
+  const ml = map._ml;
+  if (!ml.hasImage("x-fuel-ic")) ml.addImage("x-fuel-ic", poiIcon("#00796b", (g, S) => {
+    g.fillRect(9 * S, 8 * S, 8 * S, 15 * S);                       // pump
+    g.fillStyle = "#00796b"; g.fillRect(10.5 * S, 10 * S, 5 * S, 4 * S); g.fillStyle = "#fff";
+    g.lineWidth = 1.8 * S; g.beginPath(); g.moveTo(17 * S, 11 * S); g.lineTo(20.5 * S, 13 * S); g.lineTo(20.5 * S, 20 * S);
+    g.lineTo(22 * S, 20 * S); g.lineTo(22 * S, 12 * S); g.stroke();  // hose
+  }), { pixelRatio: 2 });
+  if (!ml.hasImage("x-cam-ic")) ml.addImage("x-cam-ic", poiIcon("#d32f2f", (g, S) => {
+    g.fillRect(6 * S, 11 * S, 15 * S, 9 * S);                       // camera body
+    g.beginPath(); g.moveTo(21 * S, 13 * S); g.lineTo(25 * S, 11 * S); g.lineTo(25 * S, 20 * S); g.lineTo(21 * S, 18 * S); g.fill();
+    g.fillStyle = "#d32f2f"; g.beginPath(); g.arc(11 * S, 15.5 * S, 2.6 * S, 0, Math.PI * 2); g.fill();
+  }), { pixelRatio: 2 });
+  const label = (field) => ({ "text-field": field, "text-font": ["Noto Sans Regular"], "text-size": 11, "text-offset": [0, 1.3],
+                              "text-anchor": "top", "text-optional": true, "icon-allow-overlap": true, "icon-size": 1 });
+  const halo = (c) => ({ "text-color": c, "text-halo-color": "rgba(255,255,255,0.95)", "text-halo-width": 1.6 });
+  if (!ml.getSource("x-fuel")) {
+    ml.addSource("x-fuel", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    ml.addLayer({ id: "x-fuel", type: "symbol", source: "x-fuel", minzoom: 9,
+                  layout: { ...label(["step", ["zoom"], "", 12, ["get", "n"]]), "icon-image": "x-fuel-ic", visibility: "none" },
+                  paint: halo("#00594f") });
+  }
+  if (!ml.getSource("x-cams")) {
+    ml.addSource("x-cams", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+    ml.addLayer({ id: "x-cams", type: "symbol", source: "x-cams", minzoom: 8,
+                  layout: { ...label(["get", "s"]), "icon-image": "x-cam-ic", visibility: "none" }, paint: halo("#b71c1c") });
+  }
+  applyPoi();
+}
+map.whenReady(addPoiLayers);
+
+function applyPoi() {
+  const ml = map._ml;
+  if (!map._ready) return;
+  if (ml.getLayer("x-fuel")) ml.setLayoutProperty("x-fuel", "visibility", poiOpt.fuel ? "visible" : "none");
+  if (ml.getLayer("x-cams")) ml.setLayoutProperty("x-cams", "visibility", poiOpt.cams ? "visible" : "none");
+  if (poiOpt.cams || poiOpt.fuel) { loadCams(); drawCams(); }
+}
+for (const [id, k] of [["showFuel", "fuel"], ["showCams", "cams"]]) {
+  $(id).checked = poiOpt[k];
+  $(id).onchange = () => { poiOpt[k] = $(id).checked; try { localStorage.setItem("poiOpt", JSON.stringify(poiOpt)); } catch (e) {} applyPoi(); };
+}
+
+const camKey = (lat, lon) => `${Math.floor(lat / CAM_CELL) * CAM_CELL},${Math.floor(lon / CAM_CELL) * CAM_CELL}`;
+function camCellsNeeded() {
+  const out = new Set();
+  const add = (lat, lon) => { for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) out.add(camKey(lat + dy * CAM_CELL, lon + dx * CAM_CELL)); };
+  if (me) add(me.lat, me.lon);                               // all round you, so warnings work off screen
+  if (map.getZoom() >= 9) {
+    const b = map._ml.getBounds();
+    for (let la = Math.floor(b.getSouth() / CAM_CELL) * CAM_CELL; la <= b.getNorth(); la += CAM_CELL)
+      for (let lo = Math.floor(b.getWest() / CAM_CELL) * CAM_CELL; lo <= b.getEast(); lo += CAM_CELL) out.add(camKey(la, lo));
+  }
+  return [...out].slice(0, 16);
+}
+async function loadCams() {
+  if (!(poiOpt.cams || poiOpt.fuel) || !navigator.onLine) return;
+  for (const k of camCellsNeeded()) {
+    const have = camCells[k];
+    if ((have && Date.now() - have.t < CAM_KEEP_MS) || camLoading.has(k)) continue;
+    camLoading.add(k);
+    const [s, w] = k.split(",").map(Number);
+    const bb = `(${s},${w},${s + CAM_CELL},${w + CAM_CELL})`;
+    const q = `[out:json][timeout:25];(node["highway"="speed_camera"]${bb};nwr["amenity"="fuel"]${bb};);out tags center;`;
+    let got = null;
+    for (const url of OVERPASS) {
+      try {
+        const r = await fetch(url, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+        if (r.ok) { got = await r.json(); break; }
+      } catch (e) {}
+    }
+    camLoading.delete(k);
+    if (!got) continue;   // try again next time the map moves
+    const at = (e) => [+(e.lat ?? e.center?.lat).toFixed(5), +(e.lon ?? e.center?.lon).toFixed(5)];
+    const els = got.elements.filter(e => (e.lat ?? e.center?.lat) != null);
+    camCells[k] = { t: Date.now(),
+      pts: els.filter(e => e.tags?.highway === "speed_camera").map(e => [...at(e), camSpeed(e.tags.maxspeed)]),
+      fuel: els.filter(e => e.tags?.amenity === "fuel").map(e => [...at(e), (e.tags.brand || e.tags.name || "").slice(0, 24)]) };
+    try { localStorage.setItem("poiCells", JSON.stringify(camCells)); } catch (e) {}
+    drawCams();
+  }
+}
+function camSpeed(m) {
+  if (!m) return "";
+  if (/mph/.test(m)) return m.replace(/\s*mph/, " mph");
+  return /^\d+$/.test(m) ? m + " km/h" : "";
+}
+function allCams() { return Object.values(camCells).flatMap(c => c.pts); }
+function drawCams() {
+  if (!map._ready) return;
+  const fc = (list, prop) => ({ type: "FeatureCollection", features: list.map(([lat, lon, v]) =>
+    ({ type: "Feature", properties: { [prop]: v }, geometry: { type: "Point", coordinates: [lon, lat] } })) });
+  map._ml.getSource("x-cams")?.setData(fc(allCams(), "s"));
+  map._ml.getSource("x-fuel")?.setData(fc(Object.values(camCells).flatMap(c => c.fuel || []), "n"));
+}
+let camMoveTimer = null;
+map.on("moveend", () => { if (!poiOpt.cams && !poiOpt.fuel) return; clearTimeout(camMoveTimer); camMoveTimer = setTimeout(loadCams, 800); });
+
+// Warn once per camera when it's within 600 m and roughly in line ahead while moving (not one on a
+// parallel street: no more than about 120 m to the side of your line of travel).
+function checkCams() {
+  if (!poiOpt.cams || !me || role() !== "car" || (me.speed || 0) < 5) return;
+  const t = Date.now();
+  for (const [lat, lon, sp] of allCams()) {
+    const c = { lat, lon }, d = distM(me, c);
+    if (d > CAM_WARN_M) continue;
+    let off = Math.abs(bearing(me, c) - (me.heading || 0)) % 360;
+    if (off > 180) off = 360 - off;
+    const k = lat + "," + lon;
+    if (off > 40 || d * Math.sin(off * Math.PI / 180) > 120 || t - (camWarned.get(k) || 0) < 5 * 60e3) continue;
+    camWarned.set(k, t);
+    const text = `Speed camera ahead, ${fmtLen(Math.round(d / 10) * 10)}` + (sp ? `, ${sp}` : "");
+    toast("📷 " + text);
+    if (navigator.vibrate) navigator.vibrate([150, 80, 150]);
+    if (speak && "speechSynthesis" in window) { const say = new SpeechSynthesisUtterance(text); say.lang = "en-GB"; speechSynthesis.speak(say); }
+  }
+}
+
 // ---------- the More menu
 
 $("moreSel").onchange = () => {
@@ -3270,6 +3416,7 @@ function tacReceive(o) {
 function tacTick() {
   const t = Date.now();
   recordTracks();
+  checkCams();
   if (rp.open && rp.live) { updateTrkLabels(); renderTracks(); }
   if (sosOn && role() === "car" && t - sosLastSent > SOS_REPEAT_MS) { sosLastSent = t; sendSos(true); }
   // Re-share every marker now and then, so late joiners get them all.
